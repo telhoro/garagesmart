@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-11-24.34';
+var GOS_VERSION = '2026-12-02.35';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -37860,7 +37860,7 @@ function pageAccesClients(){
   }
 
   html += '<div class="card"><div class="tw"><table><thead><tr>';
-  html += '<th>Client</th><th>Departement</th><th>Visible sur le portail</th><th>Contact</th><th>Email</th><th>Cree le</th><th>Mot de passe</th><th></th>';
+  html += '<th>Client</th><th>Departement</th><th>Visible sur le portail</th><th title="Client forfait : ce compte voit-il le montant de l\'abonnement et les couts complets ?">Cout du forfait</th><th>Contact</th><th>Email</th><th>Cree le</th><th>Mot de passe</th><th></th>';
   html += '</tr></thead><tbody>';
   uids.forEach(function(uid){
     var c = CLIENT_ACCOUNTS[uid];
@@ -37873,6 +37873,10 @@ function pageAccesClients(){
       : '<span style="color:#A32D2D;font-weight:600">&#x26A0; Aucun dossier</span>'+(dg.total? '' : '<div class="muted">aucun dossier au nom « '+c.clientNom+' »</div>'))
       + (dg.horsDepartement ? '<div style="color:#854F0B">'+dg.horsDepartement+' dossier(s) sans le departement « '+c.departement+' »</div>' : '')
       + '</td>';
+    // v.35 : choix par compte (ex. directeur oui, chef de departement non)
+    html += '<td class="xs">'+(clientEstForfait(c.clientNom)
+      ? '<label style="display:flex;gap:6px;align-items:center;cursor:pointer;white-space:nowrap"><input type="checkbox" data-uid="'+uid+'" '+(c.voirCoutForfait===true?'checked':'')+(currentRole==='direction'?'':' disabled')+' onchange="basculerCoutForfaitCompte(this)"> '+(c.voirCoutForfait===true?'<span style="color:#3B6D11;font-weight:600">Visible</span>':'<span class="muted">Masque</span>')+'</label>'
+      : '<span class="muted">—</span>')+'</td>';
     html += '<td class="xs">'+(c.nomContact||'—')+'</td>';
     html += '<td class="xs" style="font-family:monospace">'+(c.email||'—')+'</td>';
     html += '<td class="xs muted">'+(c.creeLe ? new Date(c.creeLe).toLocaleDateString('fr-FR') : '—')+'</td>';
@@ -38059,6 +38063,24 @@ function creerCompteClient(){
     });
 }
 
+// v.35 : afficher ou non le cout du forfait (abonnement) sur ce compte du portail
+function basculerCoutForfaitCompte(cb){
+  if(currentRole!=='direction'){ cb.checked = !cb.checked; return; }
+  var uid = cb.getAttribute('data-uid'), c = CLIENT_ACCOUNTS[uid]; if(!c) return;
+  var oui = cb.checked;
+  var qui = (c.nomContact ? c.nomContact+' — ' : '') + (c.email || c.clientNom);
+  demanderConfirmation(oui ? 'Afficher le cout du forfait ?' : 'Masquer le cout du forfait ?',
+    oui ? 'Le compte « '+qui+' » verra le montant de l\'abonnement forfait de '+c.clientNom+' et les couts complets (abonnement + hors forfait) dans ses indicateurs et statistiques.'
+        : 'Le compte « '+qui+' » ne verra plus que les couts hors forfait. Le montant de l\'abonnement ne lui sera plus envoye.',
+    function(){
+      var data = JSON.parse(JSON.stringify(c));
+      if(oui) data.voirCoutForfait = true; else delete data.voirCoutForfait;
+      saveClientAccount(uid, data);
+      GOS_PORTAIL.forcer();
+      renderPage();
+    });
+  cb.checked = !oui;   // la case ne change qu'apres confirmation (renderPage)
+}
 function supprimerCompteClientByEl(btn){
   if(currentRole!=='direction') return;
   var uid = btn.getAttribute('data-uid');
@@ -41079,7 +41101,7 @@ function diagnosticPortailCompte(c){
   return {total:tous.length, visibles:vis.length, enCours:enCours, vehicules:Object.keys(immats).length, horsDepartement:horsDep};
 }
 var GOS_PORTAIL = (function(){
-  var CHAMPS = ['id','immat','marque','modele','annee','mec','km','status','entree','livraison','motif','nature','typeClient','montantPaye','departements','client','tel','vin','carburant','numeroFactureExterne','numeroSecondaire','factureDeposeeLe','isDevisCompl','parentId','ct_echeance'];   // v.31 : ct_echeance (controle technique) manquait : le KPI du portail restait a 0
+  var CHAMPS = ['id','immat','marque','modele','annee','mec','km','status','entree','livraison','motif','nature','typeClient','montantPaye','departements','client','tel','vin','carburant','numeroFactureExterne','numeroSecondaire','factureDeposeeLe','isDevisCompl','parentId','ct_echeance','utilisateurNom','utilisateurTel'];   // v.35 : chauffeur / utilisateur du vehicule   // v.31 : ct_echeance (controle technique) manquait : le KPI du portail restait a 0
   var minuterie = null, derniers = {}, intervalle = null;
   function actif(){ return typeof GOS_AUTH !== 'undefined' && GOS_AUTH.mode === 'firebase' && (currentRole === 'direction' || currentRole === 'reception'); }
   function empreinte(s){ var h = 0; for(var i = 0; i < s.length; i++){ h = ((h << 5) - h + s.charCodeAt(i)) | 0; } return s.length + ':' + h; }
@@ -41114,11 +41136,31 @@ var GOS_PORTAIL = (function(){
     if(!actif() || typeof CLIENT_ACCOUNTS !== 'object' || !fbDb) return;
     Object.keys(CLIENT_ACCOUNTS).forEach(function(uid){
       var c = CLIENT_ACCOUNTS[uid]; if(!c || !c.clientNom) return;
-      var s = JSON.stringify(dossiersDu(c).map(projeter)), h = empreinte(s);
+      var s = JSON.stringify(dossiersDu(c).map(projeter)), f = abonnementPour(c), h = empreinte(s + '|' + (f || ''));
       if(derniers[uid] === h) return;
       fbDb.ref('gos_portail/' + uid).set({vehicules: s, majLe: firebase.database.ServerValue.TIMESTAMP, majPar: GOS_AUTH.uid})
-        .then(function(){ derniers[uid] = h; }).catch(function(e){ console.warn('Projection portail refusee', uid, e && e.code); });
+        .then(function(){
+          derniers[uid] = h;
+          // v.35 : le set() ci-dessus a efface l'abonnement ; il n'est reecrit QUE pour un compte autorise
+          // (ecriture separee : si les regles Firebase ne sont pas encore a jour, la liste des vehicules passe quand meme)
+          if(f) return fbDb.ref('gos_portail/' + uid + '/forfait').set(f).catch(function(e){ console.warn('Abonnement portail refuse (regles Firebase a mettre a jour ?)', uid, e && e.code); });
+        }).catch(function(e){ console.warn('Projection portail refusee', uid, e && e.code); });
     });
+  }
+  // v.35 : COUT DU FORFAIT sur le portail — uniquement pour un compte coche « Voir le cout du forfait »
+  // (ex. directeur oui, chef de departement non). Montant mensuel fixe, date de debut du contrat et
+  // nombre de vehicules au forfait du client (pour la part de chaque vehicule).
+  function abonnementPour(c){
+    if(!c || c.voirCoutForfait !== true) return null;
+    var k = hfNorm(c.clientNom);
+    var fc = FORFAITS_CLIENTS.find(function(x){ return hfNorm(x.client) === k; });
+    var nomRef = fc ? fc.client : c.clientNom;
+    var mensuel = fc ? (parseFloat(fc.montantMensuel) || 0) : forfaitMensuelEffectifClient(nomRef);
+    if(!(mensuel > 0)) return null;
+    var immats = {};
+    vehicles.forEach(function(v){ if(v && v.typeClient === 'forfait' && !estDossierAssurance(v) && !v.isProspect && hfNorm(v.client) === k) immats[String(v.immat || '').toUpperCase().replace(/[\s-]/g, '')] = true; });
+    delete immats[''];
+    return JSON.stringify({mensuel: Math.round(mensuel), debut: (fc && fc.dateDebut) || null, nbVehicules: Object.keys(immats).length || 1});
   }
   function planifier(){
     clearTimeout(minuterie); minuterie = setTimeout(publier, 1500);
