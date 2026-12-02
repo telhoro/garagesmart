@@ -333,13 +333,11 @@ function regrouperParImmatriculation(liste){
         var dMec = new Date(p.mec);
         if(!isNaN(dMec.getTime())){
           ageAnnees = (Date.now()-dMec.getTime())/(365.25*86400000);
-          if(ageAnnees < 0) ageAnnees = null;   // 02/12/2026 : date dans le futur = erreur de saisie, ignoree
           break;
         }
       }
       if(p.annee && !isNaN(parseInt(p.annee,10))){
         ageAnnees = new Date().getFullYear() - parseInt(p.annee,10);
-        if(ageAnnees < 0) ageAnnees = null;
         break;
       }
     }
