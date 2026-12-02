@@ -19,6 +19,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .k2{grid-template-columns:repeat(2,1fr)}
 .k3{grid-template-columns:repeat(3,1fr)}
 .k4{grid-template-columns:repeat(4,1fr)}
+.k1{grid-template-columns:1fr}
 @media (max-width:600px){.k2,.k3,.k4{grid-template-columns:1fr 1fr}}
 .kpi{background:#fff;border:1px solid #e8e6e1;border-radius:9px;padding:13px 15px}
 .kpi-lbl{font-size:11px;color:#999;margin-bottom:5px}
@@ -263,7 +264,10 @@ function chargerVehicules(){
       return true;
     });
 
-    renderDashboard();
+    // 02/12/2026 : abonnement forfait (seulement si ce compte est autorise a le voir)
+    return db.ref('gos_portail/'+auth.currentUser.uid+'/forfait').once('value').then(function(s2){
+      try{ var a = JSON.parse(s2.val()||'null'); ABO = (a && a.mensuel > 0) ? a : null; }catch(e){ ABO = null; }
+    }, function(){ ABO = null; }).then(function(){ renderDashboard(); });
   }).catch(function(err){
     afficherErreurGenerale('Erreur de chargement des donnees.');
     console.error(err);
@@ -359,21 +363,16 @@ function regrouperParImmatriculation(liste){
 // periode sur la liste brute des passages, AVANT le regroupement par
 // immatriculation — pour qu'un vehicule dont aucune visite ne correspond a
 // la periode choisie disparaisse completement de l'affichage.
+function texteRecherchePassage(v){
+  return [v.immat, cleImmatP(v.immat), v.marque, v.modele, v.motif, labelPassage(v), v.utilisateurNom, v.utilisateurTel,
+    v.numeroFactureExterne, v.numeroSecondaire, (v.departements||[]).join(' '), v.bl && v.bl.num, v.doc && v.doc.num, v.vin].join(' ').toLowerCase();
+}
+// 02/12/2026 : recherche PARTOUT (immatriculation, marque, motif, statut, chauffeur, n° de facture...).
+// La periode ne filtre plus les listes : elle sert aux indicateurs et aux vehicules livres.
 function appliquerFiltres(liste){
   var q = rechercheTexte.trim().toLowerCase();
-  return liste.filter(function(v){
-    if(q){
-      var immat = (v.immat||'').toLowerCase();
-      var marque = (v.marque||'').toLowerCase();
-      var modele = (v.modele||'').toLowerCase();
-      if(immat.indexOf(q)<0 && marque.indexOf(q)<0 && modele.indexOf(q)<0) return false;
-    }
-    if(periodeFiltre==='custom' && periodeDebut && periodeFin){
-      var dEntree = v.entree || 0;
-      if(dEntree < periodeDebut || dEntree > periodeFin) return false;
-    }
-    return true;
-  });
+  if(!q) return liste;
+  return liste.filter(function(v){ return texteRecherchePassage(v).indexOf(q) >= 0; });
 }
 
 function onChangeRecherche(){
@@ -428,18 +427,16 @@ function renderDashboard(){
   // affichee (meme si la recherche ne donne aucun resultat), pour que le
   // client puisse modifier/reinitialiser son filtre.
   html += '<div class="search-bar">';
-  html += '<input type="text" class="search-input" id="rechercheInput" placeholder="Rechercher par marque ou immatriculation..." value="'+rechercheTexte.replace(/"/g,'&quot;')+'" oninput="onChangeRecherche()">';
-  html += '<span class="filter-label">Periode :</span>';
-  html += '<input type="date" class="date-input" id="periodeDebutInput" value="'+(periodeDebut?new Date(periodeDebut).toISOString().slice(0,10):'')+'">';
-  html += '<span class="filter-label">a</span>';
-  html += '<input type="date" class="date-input" id="periodeFinInput" value="'+(periodeFin?new Date(periodeFin).toISOString().slice(0,10):'')+'">';
-  html += '<button class="btn-filter'+(periodeFiltre==='custom'?' active':'')+'" onclick="appliquerPeriode()">Appliquer</button>';
-  if(periodeFiltre==='custom'){
-    html += '<button class="btn-filter" onclick="reinitialiserPeriode()">Reinitialiser</button>';
-  }
+  html += '<input type="text" class="search-input" id="rechercheInput" style="min-width:320px" placeholder="Rechercher partout : immatriculation, marque, motif, statut, chauffeur, n° de facture..." value="'+rechercheTexte.replace(/"/g,'&quot;')+'" oninput="onChangeRecherche()">';
+  if(rechercheTexte.trim()) html += '<button class="btn-filter" onclick="rechercheTexte=\'\';renderDashboard()">Effacer</button>';
   html += '<button class="btn-print-all" onclick="imprimerToutHistorique()">&#128424; Imprimer tout l\'historique</button>';
   html += '<button class="btn-print-all" style="background:#185FA5" onclick="exporterToutHistoriqueExcel()">&#128202; Exporter tout en Excel</button>';
   html += '</div>';
+  html += '<div style="margin:-6px 0 14px">'+htmlPeriodeGlobale()+'</div>';
+  if(rechercheTexte.trim()){
+    var nbV = regrouperParImmatriculation(vehiculesFiltres).length;
+    html += '<div style="margin:-6px 0 12px;font-size:12px;color:#185FA5">&#x1F50D; Recherche « '+escapeHtml(rechercheTexte.trim())+' » : <strong>'+vehiculesFiltres.length+' dossier'+(vehiculesFiltres.length>1?'s':'')+'</strong> sur '+nbV+' vehicule'+(nbV>1?'s':'')+'. Tous les tableaux et indicateurs ci-dessous sont filtres.</div>';
+  }
 
   if(!vehiculesUniques.length){
     html += '<div class="empty">Aucun vehicule ne correspond a votre recherche.</div>';
@@ -740,75 +737,99 @@ function renderVehiculeCardForfait(g){
 function ouvrirHistoriqueVehicule(immat){
   var g = regrouperParImmatriculation(mesVehicules).find(function(x){return x.immat===immat;});
   if(!g) return;
-  var estForfait = g.typeClient==='forfait';
+  // 02/12/2026 : historique enrichi — synthese, recapitulatif chronologique avec cout cumule, detail
+  var tousP = mesVehicules.filter(function(p){ return cleImmatP(p.immat)===cleImmatP(g.immat); });
+  var principaux = tousP.filter(function(p){ return !p.isDevisCompl; });
+  var coutP = function(p){ return (p.typeClient==='forfait' || estAssurance(p)) ? 0 : montantFamille(p, dcsDuPassage(p, tousP)); };
+  var livres = principaux.filter(function(p){ return LIV_ST.indexOf(p.status)>=0; }), enCours = principaux.length - livres.length;
+  var coutHF = livres.reduce(function(s,p){ return s+coutP(p); },0);
+  var aForfait = principaux.some(estForfaitP), aHF = principaux.some(function(p){ return p.typeClient!=='forfait' && !estAssurance(p); });
+  // part d'abonnement de ce vehicule (compte autorise seulement), depuis le debut du contrat ou son premier passage
+  var aboV = 0, moisV = 0;
+  if(ABO && aForfait){
+    var deb = debutAbonnement(), prem = principaux.filter(estForfaitP).reduce(function(m,p){ return p.entree && (!m || p.entree<m) ? p.entree : m; }, null);
+    var t0 = Math.max(deb||0, prem ? new Date(new Date(prem).getFullYear(), new Date(prem).getMonth(), 1).getTime() : 0);
+    if(t0){ var d0 = new Date(t0), n = new Date(); moisV = (n.getFullYear()-d0.getFullYear())*12 + (n.getMonth()-d0.getMonth()) + 1; aboV = partAbonnementVehicule()*moisV; }
+  }
+  var dur = livres.filter(function(p){ return p.entree && p.livraison && p.livraison>=p.entree; }).map(function(p){ return (p.livraison-p.entree)/JOUR_MS; });
+  var immo = dur.length ? dur.reduce(function(s,j){ return s+j; },0)/dur.length : null;
+  var nbRet = principaux.filter(function(p){ return p.nature==='Retour client'; }).length;
+  var sous = function(t){ return '<div style="font-size:10px;color:#999;margin-top:3px">'+t+'</div>'; };
 
   var html = '<button class="detail-close" onclick="fermerDetail()">&#10005;</button>';
   html += '<h3>'+(g.immat||'—')+' — '+(g.marque||'')+' '+(g.modele||'')+'</h3>';
-
-  var tauxRetour = g.nbVisites ? Math.round((g.nbRetours/g.nbVisites)*100) : 0;
-
-  // Montant total depense sur ce vehicule, toutes visites confondues
-  // (jamais affiche pour un forfait, coherent avec le reste du portail).
-  var coutTotalVehicule = 0;
-  if(!estForfait){
-    g.passages.forEach(function(p){
-      if(p.chiffrage && p.chiffrage.lignes){
-        coutTotalVehicule += p.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim();})
-          .reduce(function(s,cl){return s+(parseFloat(cl.prixVente)||0)*(parseInt(cl.qte)||1);},0);
-      }
-    });
-  }
-
-  html += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">';
-  html += '<span class="badge b-gray">'+g.nbVisites+' visite'+(g.nbVisites>1?'s':'')+'</span>';
+  var dernier = principaux.slice().sort(function(a,b){ return (b.entree||0)-(a.entree||0); })[0] || {};
+  html += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 12px">';
   if(g.dernierKm) html += '<span class="badge b-gray">'+g.dernierKm.toLocaleString('fr-FR')+' km</span>';
-  if(g.delaiMoyenJours!==null) html += '<span class="badge b-gray">Immobilisation moyenne : '+formaterDelai(g.delaiMoyenJours)+'</span>';
-  html += '<span class="badge '+(g.nbRetours>0?'b-red':'b-green')+'">Taux de retour : '+tauxRetour+'%'+(g.nbRetours>0?' ('+g.nbRetours+'/'+g.nbVisites+')':'')+'</span>';
+  if(dernier.utilisateurNom) html += '<span class="badge b-gray">Chauffeur : '+escapeHtml(dernier.utilisateurNom)+(dernier.utilisateurTel?' — '+escapeHtml(dernier.utilisateurTel):'')+'</span>';
+  if(g.ageAnnees!==null && g.ageAnnees!==undefined) html += '<span class="badge b-gray">Age : '+String(Math.round(g.ageAnnees*10)/10).replace('.',',')+' ans</span>';
   if(g.ctEcheance && estEcheanceCeMois(g.ctEcheance)){
     var statutCt = statutEcheanceCt(g.ctEcheance);
     html += '<span class="badge '+(statutCt==='retard'?'b-red':'b-amber')+'">Controle technique '+(statutCt==='retard'?'en retard depuis':'a echeance :')+' '+new Date(g.ctEcheance).toLocaleDateString('fr-FR')+'</span>';
   }
-  if(!estForfait && coutTotalVehicule>0){
-    html += '<span class="badge b-blue" style="font-weight:700">Total depense : '+coutTotalVehicule.toLocaleString('fr-FR')+' FCFA</span>';
-  }
   html += '</div>';
 
-  g.passages.forEach(function(p, idx){
-    var dateEntree = p.entree ? new Date(p.entree).toLocaleDateString('fr-FR') : '—';
-    var dateSortie = (p.livraison && LIV_ST.indexOf(p.status)>=0) ? new Date(p.livraison).toLocaleDateString('fr-FR') : null;
-    var lignes = (p.chiffrage && p.chiffrage.lignes) ? p.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim();}) : [];
-    var montantPassage = estForfait ? 0 : lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixVente)||0)*(parseInt(cl.qte)||1);},0);
+  // ── synthese
+  var libCout = ABO && aForfait ? 'Cout total sur ce vehicule' : (MODE_FORFAIT ? 'Cout hors forfait sur ce vehicule' : 'Cout total sur ce vehicule');
+  var valCout = (!aHF && !aboV) ? (aForfait ? 'Forfait' : '0 FCFA') : fmtF(coutHF+aboV)+' FCFA';
+  var detCout = aboV ? 'dont part d\'abonnement '+fmtF(aboV)+' ('+moisV+' mois &times; '+fmtF(partAbonnementVehicule())+') &middot; hors forfait '+fmtF(coutHF)
+    : (aHF ? livres.filter(function(p){ return coutP(p)>0; }).length+' intervention(s) livree(s)'+(aForfait?' hors forfait':'') : (aForfait ? 'couvert par l\'abonnement' : ''));
+  html += '<div class="kgrid k4" style="margin-bottom:12px">'
+    + '<div class="kpi" style="border-color:#BCD6EF;background:#F4F8FD"><div class="kpi-lbl">'+libCout+'</div><div class="kpi-val" style="color:#185FA5">'+valCout+'</div>'+sous(detCout)+'</div>'
+    + '<div class="kpi"><div class="kpi-lbl">Interventions</div><div class="kpi-val">'+principaux.length+'</div>'+sous(livres.length+' livree'+(livres.length>1?'s':'')+(enCours?', '+enCours+' en cours':''))+'</div>'
+    + '<div class="kpi"><div class="kpi-lbl">Immobilisation moyenne</div><div class="kpi-val">'+(immo===null?'—':immo.toFixed(1).replace('.',',')+' j')+'</div>'+sous('par intervention livree')+'</div>'
+    + '<div class="kpi"><div class="kpi-lbl">Retours</div><div class="kpi-val" style="color:'+(nbRet?'#A32D2D':'#3B6D11')+'">'+nbRet+'</div>'+sous(principaux.length ? Math.round(nbRet*100/principaux.length)+' % des passages' : '')+'</div></div>';
 
-    html += '<div style="border:1px solid #e8e6e1;border-radius:9px;padding:12px 14px;margin-bottom:10px">';
-    html += '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px">';
-    html += '<div><strong>Visite du '+dateEntree+'</strong>'+(dateSortie?' <span class="xs muted">au '+dateSortie+'</span>':' <span class="badge b-blue" style="margin-left:4px">En cours</span>')+'</div>';
-    if(!estForfait && montantPassage>0){
-      html += '<div style="font-family:monospace;font-weight:700">'+montantPassage.toLocaleString('fr-FR')+' FCFA</div>';
-    }
+  // ── recapitulatif chronologique avec cout cumule
+  var chrono = principaux.slice().sort(function(a,b){ return (a.entree||0)-(b.entree||0); }), cumul = 0;
+  html += '<div style="font-weight:700;font-size:13px;margin:6px 0">Recapitulatif des interventions</div>'
+    + '<div style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Entree</th><th>Livraison</th><th>Motif</th><th style="text-align:right">Km</th><th style="text-align:right">Immob.</th><th>Statut</th><th style="text-align:right">Cout</th><th style="text-align:right">Cumul</th></tr></thead><tbody>';
+  chrono.forEach(function(p, i){
+    var livre = LIV_ST.indexOf(p.status)>=0, c = coutP(p);
+    if(livre) cumul += c;
+    var j = (p.entree && livre && p.livraison && p.livraison>=p.entree) ? (p.livraison-p.entree)/JOUR_MS : (p.entree && !livre ? (Date.now()-p.entree)/JOUR_MS : null);
+    var lib = p.typeClient==='forfait' ? '<span style="font-size:11px;color:#534AB7">Forfait</span>' : (estAssurance(p) ? '<span style="font-size:11px;color:#0F6E5C">Assurance</span>' : (c ? fmtF(c) : '—'));
+    html += '<tr style="cursor:pointer" title="Voir le detail" onclick="var e=document.getElementById(\'hv_'+i+'\');if(e)e.scrollIntoView({behavior:\'smooth\',block:\'start\'})">'
+      + '<td style="white-space:nowrap">'+fmtD(p.entree)+'</td><td style="white-space:nowrap">'+(livre && p.livraison ? fmtD(p.livraison) : '—')+'</td>'
+      + '<td style="max-width:220px">'+escapeHtml(p.motif||'—')+(p.nature==='Retour client'?' <span class="badge b-red" style="font-size:10px">Retour</span>':'')+'</td>'
+      + '<td style="text-align:right">'+(p.km?fmtF(p.km):'—')+'</td><td style="text-align:right;white-space:nowrap">'+(j===null?'—':j.toFixed(1).replace('.',',')+' j')+'</td>'
+      + '<td>'+badgeStatutPassage(p, livre?'b-green':'b-blue')+'</td>'
+      + '<td style="text-align:right;font-weight:700;white-space:nowrap">'+lib+(!livre && c ? '<div style="font-size:10px;font-weight:400;color:#999">non livre</div>' : '')+'</td>'
+      + '<td style="text-align:right;color:#888;white-space:nowrap">'+(livre && c ? fmtF(cumul) : '')+'</td></tr>';
+  });
+  html += '<tr><td colspan="6" style="text-align:right;font-weight:700">'+(MODE_FORFAIT?'Cout hors forfait des interventions livrees':'Cout total des interventions livrees')+'</td><td colspan="2" style="text-align:right;font-weight:800;color:#185FA5;white-space:nowrap">'+(aHF ? fmtF(coutHF)+' FCFA' : 'Forfait')+'</td></tr>';
+  html += '</tbody></table></div>';
+
+  // ── detail de chaque intervention (de la plus recente a la plus ancienne)
+  html += '<div style="font-weight:700;font-size:13px;margin:14px 0 6px">Detail des interventions</div>';
+  chrono.slice().reverse().forEach(function(p){
+    var i = chrono.indexOf(p);
+    var dateEntree = p.entree ? new Date(p.entree).toLocaleDateString('fr-FR') : '—';
+    var livre = LIV_ST.indexOf(p.status)>=0;
+    var dateSortie = (p.livraison && livre) ? new Date(p.livraison).toLocaleDateString('fr-FR') : null;
+    var lignes = (p.chiffrage && p.chiffrage.lignes) ? p.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim();}) : [];
+    var m = coutP(p);
+    html += '<div id="hv_'+i+'" style="border:1px solid #e8e6e1;border-radius:9px;padding:12px 14px;margin-bottom:10px">';
+    html += '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px;gap:8px;flex-wrap:wrap">';
+    html += '<div><strong>Visite du '+dateEntree+'</strong>'+(dateSortie?' <span style="font-size:12px;color:#888">au '+dateSortie+'</span>':' <span class="badge b-blue" style="margin-left:4px">En cours</span>')+' '+badgeStatutPassage(p, livre?'b-green':'b-blue')+pastilleForfait(p)+'</div>';
+    html += '<div style="font-weight:700">'+(p.typeClient==='forfait' ? '<span style="color:#534AB7;font-size:12px;font-weight:600">Forfait</span>' : (m>0 ? fmtF(m)+' FCFA' : ''))+'</div>';
     html += '</div>';
-    if(p.motif){
-      html += '<div class="xs" style="margin-bottom:6px"><span class="muted">Motif :</span> '+p.motif+'</div>';
-    }
-    var infosPassage = [];
-    if(p.km) infosPassage.push(p.km.toLocaleString('fr-FR')+' km');
-    if(p.entree && p.livraison && p.livraison>=p.entree){
-      infosPassage.push('Immobilise : '+formaterDelai(joursOuvrablesEntre(p.entree, p.livraison)));
-    }
-    if(p.nature==='Retour client'){
-      infosPassage.push('<span style="color:#A32D2D;font-weight:600">Retour client</span>');
-    }
-    if(infosPassage.length){
-      html += '<div class="xs muted" style="margin-bottom:6px">'+infosPassage.join(' &middot; ')+'</div>';
-    }
+    if(p.motif) html += '<div style="font-size:12px" style="margin-bottom:6px"><span class="muted">Motif :</span> '+escapeHtml(p.motif)+'</div>';
+    var infos = [];
+    if(p.km) infos.push(fmtF(p.km)+' km');
+    if(p.entree && p.livraison && livre && p.livraison>=p.entree) infos.push('Immobilise : '+((p.livraison-p.entree)/JOUR_MS).toFixed(1).replace('.',',')+' j');
+    if(p.utilisateurNom) infos.push('Chauffeur : '+escapeHtml(p.utilisateurNom)+(p.utilisateurTel?' ('+escapeHtml(p.utilisateurTel)+')':''));
+    if(p.nature==='Retour client') infos.push('<span style="color:#A32D2D;font-weight:600">Retour client</span>');
+    if(infos.length) html += '<div style="font-size:12px;color:#888" style="margin-bottom:6px">'+infos.join(' &middot; ')+'</div>';
     if(lignes.length){
-      html += '<div class="xs muted" style="margin-bottom:4px">Travaux effectues :</div>';
-      html += '<div class="pieces-list">';
-      lignes.forEach(function(cl){ html += '<span class="piece-chip">'+cl.piece+(cl.qte>1?' (x'+cl.qte+')':'')+'</span>'; });
+      html += '<div style="font-size:12px;color:#888" style="margin-bottom:4px">Travaux effectues :</div><div class="pieces-list">';
+      lignes.forEach(function(cl){ html += '<span class="piece-chip">'+escapeHtml(cl.piece)+(cl.qte>1?' (x'+cl.qte+')':'')+'</span>'; });
       html += '</div>';
     }
-    if(!estForfait && lignes.length){
-      html += '<div style="margin-top:8px"><button class="btn-detail" onclick="imprimerFacture(\''+p.id+'\')">Imprimer cette facture</button></div>';
-    }
+    var btns = [];
+    if(aDocument(p)) btns.push('<button class="btn-detail" onclick="voirDocument(\''+p.id+'\')">&#x1F4C4; '+(estFacturePassage(p)?'Facture':'Devis')+'</button>');
+    if(aBonLivraison(p)) btns.push('<button class="btn-detail" onclick="voirBonLivraison(\''+p.id+'\')">&#x1F4E6; Bon de livraison</button>');
+    if(btns.length) html += '<div style="margin-top:8px;display:flex;gap:6px">'+btns.join('')+'</div>';
     html += '</div>';
   });
 
@@ -818,6 +839,7 @@ function ouvrirHistoriqueVehicule(immat){
   html += '</div>';
 
   document.getElementById('detailModal').innerHTML = html;
+  document.getElementById('detailModal').style.maxWidth = '920px';   // 02/12/2026 : synthese + recapitulatif
   document.getElementById('detailOverlay').style.display = 'flex';
 }
 
@@ -1090,9 +1112,7 @@ function imprimerToutHistorique(){
 
   html += '<h1>Historique complet — '+compteClient.clientNom+(compteClient.departement?' — '+compteClient.departement:'')+'</h1>';
   html += '<div>'+groupes.length+' vehicule(s) — Edite le '+new Date().toLocaleDateString('fr-FR')+'</div>';
-  if(periodeFiltre==='custom'){
-    html += '<div>Periode : '+new Date(periodeDebut).toLocaleDateString('fr-FR')+' au '+new Date(periodeFin).toLocaleDateString('fr-FR')+'</div>';
-  }
+  if(rechercheTexte.trim()) html += '<div>Recherche : '+escapeHtml(rechercheTexte.trim())+'</div>';
 
   groupes.forEach(function(g){
     var estForfait = g.typeClient==='forfait';
@@ -1439,8 +1459,9 @@ var DEV_PREC_OUVERTS = {};
 var MODE_FORFAIT = false;
 var PASTILLE_HF = '<span class="badge" style="font-size:10px;background:#FAEEDA;color:#854F0B;white-space:nowrap">Hors forfait</span>';
 function pastilleForfait(p){
-  if(!MODE_FORFAIT || !p || p.typeClient==='forfait') return '';
-  return ' ' + (p.assurance ? '<span class="badge" style="font-size:10px;background:#DDF2EE;color:#0F6E5C;white-space:nowrap">Assurance</span>' : PASTILLE_HF);
+  if(!p || p.typeClient==='forfait') return '';
+  if(p.assurance) return ' <span class="badge" style="font-size:10px;background:#DDF2EE;color:#0F6E5C;white-space:nowrap" title="Facture a l\'assureur : non compte dans vos couts">Assurance</span>';   // 02/12/2026 : tous les clients
+  return MODE_FORFAIT ? ' ' + PASTILLE_HF : '';
 }
 function basculerPassagePrecedent(id, ev){ if(ev) ev.stopPropagation(); DEV_PREC_OUVERTS[id] = !DEV_PREC_OUVERTS[id]; renderDashboard(); }
 function basculerLigneDevis(cle){ DEV_OUVERTS[cle] = !DEV_OUVERTS[cle]; renderDashboard(); }
@@ -1540,9 +1561,9 @@ function htmlTableauVehiculesDevis(titre, groupes, couleur, vide, cle, avantTabl
   var colDate = parLiv ? 'Livraison' : 'Entree';   // 23/11/2026 : vehicules livres -> date de livraison
   var dateLigne = function(p){ return parLiv ? (p.livraison || null) : p.entree; };
   DEV_TABLES[cle] = {titre: titre,
-    colonnes: ['Immatriculation','Vehicule','Motif','Statut','Immobilisation (j)','Montant (FCFA)',colDate,'Km','Visites'],
+    colonnes: ['Immatriculation','Vehicule','Motif','Statut','Immobilisation (j)','Montant (FCFA)',colDate,'Km','Visites','Chauffeur'],
     lignes: groupes.map(function(g){ var p = g.courant, j = joursDepuis(p.entree, LIV_ST.indexOf(p.status)>=0 ? p.livraison : null);
-      return [g.immat||'', ((g.marque||'')+' '+(g.modele||'')).trim()+(MODE_FORFAIT && p.typeClient!=='forfait' ? ' (hors forfait)' : ''), p.motif||'', labelPassage(p), j===null?'':j, p.typeClient==='forfait' ? 'Forfait' : Math.round(montantFamille(p, g.dcs)), fmtD(dateLigne(p)), g.km||'', g.visites]; }),
+      return [g.immat||'', ((g.marque||'')+' '+(g.modele||'')).trim()+(MODE_FORFAIT && p.typeClient!=='forfait' ? ' (hors forfait)' : ''), p.motif||'', labelPassage(p), j===null?'':j, p.typeClient==='forfait' ? 'Forfait' : Math.round(montantFamille(p, g.dcs)), fmtD(dateLigne(p)), g.km||'', g.visites, ((p.utilisateurNom||'')+(p.utilisateurTel?' ('+p.utilisateurTel+')':'')).trim()]; }),
     totalLibelle: groupes.length+' vehicule'+(groupes.length>1?'s':'')+(total?' — total '+fmtF(total)+' FCFA'+(MODE_FORFAIT?' hors forfait':''):''), colTotal: 5, total: total,
     documents: [].concat.apply([], groupes.map(function(g){ return [g.courant].concat(g.dcs.filter(function(d){ return DC_NON_ACCEPTES.indexOf(d.status)<0; })); }))
       .filter(function(p){ return aDocument(p); }),
@@ -1561,7 +1582,8 @@ function htmlTableauVehiculesDevis(titre, groupes, couleur, vide, cle, avantTabl
     var j = joursDepuis(p.entree, LIV_ST.indexOf(p.status)>=0 ? p.livraison : null);
     h += '<tr style="cursor:pointer'+(ouvert?';background:#F7F9FC':'')+'" onclick="basculerLigneDevis(\''+g.cle+'\')">'
       + '<td style="'+(MODE_FORFAIT?'min-width:150px;max-width:230px':'white-space:nowrap')+'"><span style="color:#185FA5;display:inline-block;width:14px">'+(ouvert?'&#x25BE;':'&#x25B8;')+'</span><strong style="white-space:nowrap">'+(g.immat||'—')+'</strong> <span style="color:#666;font-size:11px">'+(g.marque||'')+' '+(g.modele||'')+'</span>'
-      + (g.dcs.length ? ' <span class="badge b-amber" style="font-size:10px">+'+g.dcs.length+' compl.</span>' : '') + pastilleForfait(p) + '</td>'
+      + (g.dcs.length ? ' <span class="badge b-amber" style="font-size:10px">+'+g.dcs.length+' compl.</span>' : '') + pastilleForfait(p)
+      + (p.utilisateurNom ? '<div style="font-size:11px;color:#888;margin-left:14px;white-space:normal">&#x1F464; '+escapeHtml(p.utilisateurNom)+(p.utilisateurTel?' &middot; '+escapeHtml(p.utilisateurTel):'')+'</div>' : '') + '</td>'
       + '<td style="font-size:11px;max-width:200px">'+(p.motif||'—')+'</td>'
       + '<td>'+badgeStatutPassage(p, LIV_ST.indexOf(p.status)>=0?'b-green':(DEV_DIFFERES.indexOf(p.status)>=0?'b-amber':'b-blue'))+'</td>'
       + '<td style="text-align:right;white-space:nowrap">'+(j===null?'—':j+' j')+'</td>'
@@ -1766,6 +1788,152 @@ function exporterDocumentOuvertWord(){
 }
 
 // ══ INDICATEURS COMPLEMENTAIRES (23/11/2026) ═════════════════════════════════
+
+// ══ PERIODE UNIQUE DE LA PAGE ET COUTS (02/12/2026) ══════════════════════════
+// Une seule periode pour toute la page : vehicules livres, interventions, couts,
+// immobilisation, retours. Les tableaux « en cours » restent la situation du jour.
+var PERIODE = {p:'mois', d:null, f:null};
+var MOIS_NOMS = ['janvier','fevrier','mars','avril','mai','juin','juillet','aout','septembre','octobre','novembre','decembre'];
+function bornesPeriode(){
+  var n = new Date(), y = n.getFullYear(), m = n.getMonth(), j0 = new Date(y, m, n.getDate());
+  if(PERIODE.p==='jour') return [j0.getTime(), j0.getTime()+86400000-1];
+  if(PERIODE.p==='semaine'){ var dl = (j0.getDay()+6)%7, lu = new Date(y, m, n.getDate()-dl); return [lu.getTime(), lu.getTime()+7*86400000-1]; }
+  if(PERIODE.p==='j30') return [new Date(y, m, n.getDate()-29).getTime(), j0.getTime()+86400000-1];
+  if(PERIODE.p==='trimestre'){ var q = Math.floor(m/3)*3; return [new Date(y, q, 1).getTime(), new Date(y, q+3, 1).getTime()-1]; }
+  if(PERIODE.p==='annee') return [new Date(y, 0, 1).getTime(), new Date(y+1, 0, 1).getTime()-1];
+  if(PERIODE.p==='tout') return [0, Infinity];
+  if(PERIODE.p==='custom' && PERIODE.d && PERIODE.f) return [PERIODE.d, PERIODE.f];
+  return [new Date(y, m, 1).getTime(), new Date(y, m+1, 1).getTime()-1];
+}
+function libellePeriode(){
+  var n = new Date(), b = bornesPeriode();
+  if(PERIODE.p==='jour') return 'aujourd\'hui ('+fmtD(b[0])+')';
+  if(PERIODE.p==='semaine') return 'cette semaine (du '+fmtD(b[0])+' au '+fmtD(b[1])+')';
+  if(PERIODE.p==='j30') return '30 derniers jours';
+  if(PERIODE.p==='trimestre'){ var q = Math.floor(n.getMonth()/3); return 'T'+(q+1)+' '+n.getFullYear()+' ('+MOIS_NOMS[q*3]+' a '+MOIS_NOMS[q*3+2]+')'; }
+  if(PERIODE.p==='annee') return 'annee '+n.getFullYear();
+  if(PERIODE.p==='tout') return 'depuis le debut';
+  if(PERIODE.p==='custom' && PERIODE.d) return 'du '+fmtD(PERIODE.d)+' au '+fmtD(PERIODE.f);
+  return MOIS_NOMS[n.getMonth()]+' '+n.getFullYear();
+}
+function choisirPeriodeGlobale(p){
+  if(p==='custom'){
+    var d = document.getElementById('perG_d').value, f = document.getElementById('perG_f').value;
+    if(!d || !f){ alert('Choisissez les deux dates.'); return; }
+    var td = new Date(d+'T00:00:00').getTime(), tf = new Date(f+'T23:59:59').getTime();
+    if(tf < td){ alert('La date de fin est avant la date de debut.'); return; }
+    PERIODE.d = td; PERIODE.f = tf;
+  }
+  PERIODE.p = p; renderDashboard();
+}
+function htmlPeriodeGlobale(){
+  var c = function(p, l){ return '<button class="btn-filter'+(PERIODE.p===p?' active':'')+'" style="padding:6px 11px" onclick="choisirPeriodeGlobale(\''+p+'\')">'+l+'</button>'; };
+  var dv = function(t){ if(!t) return ''; var x = new Date(t); return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'); };
+  return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="filter-label">Periode :</span>'
+    + c('jour','Ce jour') + c('semaine','Semaine') + c('mois','Ce mois') + c('j30','30 jours') + c('trimestre','Trimestre') + c('annee','Annee') + c('tout','Tout')
+    + '<input type="date" class="date-input" id="perG_d" value="'+(PERIODE.p==='custom'?dv(PERIODE.d):'')+'" style="padding:5px 8px"><span class="filter-label">a</span>'
+    + '<input type="date" class="date-input" id="perG_f" value="'+(PERIODE.p==='custom'?dv(PERIODE.f):'')+'" style="padding:5px 8px">'
+    + '<button class="btn-filter'+(PERIODE.p==='custom'?' active':'')+'" style="padding:6px 11px" onclick="choisirPeriodeGlobale(\'custom\')">OK</button></div>';
+}
+
+// ── Abonnement forfait : envoye par GarageOS UNIQUEMENT aux comptes autorises (« Cout du forfait »)
+var ABO = null;   // {mensuel, debut, nbVehicules} ou null
+var JOUR_MS = 86400000, MOIS_MOYEN_J = 30.4375;
+function cleImmatP(s){ return String(s||'').toUpperCase().replace(/[\s-]/g,''); }
+function estAssurance(p){ return !!(p && p.assurance); }
+function estForfaitP(p){ return !!p && p.typeClient==='forfait' && !estAssurance(p); }
+// vehicules au forfait visibles par ce compte (un compte limite a un departement n'en voit qu'une partie)
+function vehiculesForfaitVisibles(){
+  var o = {}; mesVehicules.forEach(function(p){ if(estForfaitP(p) && !p.isProspect && p.immat) o[cleImmatP(p.immat)] = true; });
+  return Object.keys(o);
+}
+function partAbonnementVehicule(){ return ABO ? ABO.mensuel / Math.max(1, ABO.nbVehicules||1) : 0; }
+function aboMensuelVisible(){ if(!ABO) return 0; return Math.min(ABO.mensuel, partAbonnementVehicule() * vehiculesForfaitVisibles().length); }
+function debutAbonnement(){
+  if(ABO && ABO.debut) return ABO.debut;
+  var t = null; mesVehicules.forEach(function(p){ if(estForfaitP(p) && p.entree && (!t || p.entree < t)) t = p.entree; });
+  if(!t) return null; var d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+}
+// Nombre de mois d'abonnement dus sur [a, b] : un mois commence = un mois du (mois, trimestre, annee, tout),
+// au prorata des jours pour ce jour / semaine / 30 jours / dates libres. Jamais au-dela d'aujourd'hui.
+function moisAbonnement(a, b){
+  var deb = debutAbonnement(); if(deb === null) return 0;
+  var s = Math.max(a, deb), e = Math.min(b, Date.now());
+  if(!(e >= s)) return 0;
+  if(['mois','trimestre','annee','tout'].indexOf(PERIODE.p) >= 0){
+    var ds = new Date(s), de = new Date(e);
+    return (de.getFullYear()-ds.getFullYear())*12 + (de.getMonth()-ds.getMonth()) + 1;
+  }
+  return (e - s + 1) / JOUR_MS / MOIS_MOYEN_J;
+}
+function dcsDuPassage(p, passages){ return passages.filter(function(d){ return d.isDevisCompl && d.parentId===p.id; }); }
+// Couts d'une periode : interventions LIVREES (date de livraison) hors forfait et hors assurance,
+// + abonnement forfait si le compte y a droit
+function coutsPeriode(passages, b0, b1){
+  var r = {hf:0, nbHF:0, vehHF:{}, abo:0, moisAbo:0};
+  passages.forEach(function(p){
+    if(p.isDevisCompl || LIV_ST.indexOf(p.status)<0 || p.typeClient==='forfait' || estAssurance(p)) return;
+    var d = p.livraison || p.factureDeposeeLe || p.entree || 0; if(d < b0 || d > b1) return;
+    var m = montantFamille(p, dcsDuPassage(p, passages)); if(!(m > 0)) return;
+    r.hf += m; r.nbHF++; r.vehHF[cleImmatP(p.immat)] = true;
+  });
+  if(ABO){ r.moisAbo = moisAbonnement(b0, b1); r.abo = aboMensuelVisible() * r.moisAbo; }
+  r.total = r.hf + r.abo;
+  var veh = {}; Object.keys(r.vehHF).forEach(function(k){ veh[k] = true; });
+  if(ABO && r.abo > 0) vehiculesForfaitVisibles().forEach(function(k){ veh[k] = true; });
+  r.nbVeh = Object.keys(veh).length;
+  return r;
+}
+// Cout au kilometre parcouru, sur tout l'historique : pour chaque vehicule ayant au moins deux releves de
+// kilometrage, couts apres le premier releve / km entre le premier et le dernier releve
+function coutAuKmHistorique(passages){
+  var parV = {};
+  passages.forEach(function(p){
+    if(p.isDevisCompl) return; var k = cleImmatP(p.immat); if(!k) return;
+    var o = parV[k] || (parV[k] = {p:[], r:[], forfait:false}); o.p.push(p); if(estForfaitP(p)) o.forfait = true;
+    var km = parseFloat(p.km); if(km > 0 && p.entree) o.r.push({t:p.entree, km:km});
+  });
+  var dep = 0, km = 0, nb = 0, part = partAbonnementVehicule();
+  Object.keys(parV).forEach(function(k){
+    var o = parV[k], r = o.r.sort(function(a,b){ return a.t-b.t; }); if(r.length < 2) return;
+    var dist = Math.max.apply(null, r.map(function(x){ return x.km; })) - r[0].km; if(!(dist > 0)) return;
+    var t0 = r[0].t, t1 = r[r.length-1].t;
+    var c = o.p.filter(function(p){ return LIV_ST.indexOf(p.status)>=0 && p.typeClient!=='forfait' && !estAssurance(p) && (p.entree||0) > t0; })
+      .reduce(function(s,p){ return s+montantFamille(p, dcsDuPassage(p, passages)); },0);
+    if(ABO && o.forfait) c += part * (t1 - t0) / JOUR_MS / MOIS_MOYEN_J;
+    dep += c; km += dist; nb++;
+  });
+  return {cout: (km && dep) ? dep/km : null, dep: dep, km: km, nb: nb};
+}
+// Bloc « Couts — periode » : cout total, cout moyen par vehicule, cout au km, taux de retour
+function htmlBlocCouts(passages){
+  var b = bornesPeriode(), r = coutsPeriode(passages, b[0], b[1]);
+  var aHF = passages.some(function(p){ return p.typeClient!=='forfait' && !estAssurance(p); });
+  var principaux = passages.filter(function(p){ return !p.isDevisCompl && p.entree && p.entree>=b[0] && p.entree<=b[1]; });
+  var nbRet = principaux.filter(function(p){ return p.nature==='Retour client'; }).length;
+  var sous = function(t){ return '<div style="font-size:10px;color:#999;margin-top:3px">'+t+'</div>'; };
+  var lib = MODE_FORFAIT && !ABO ? ' <span style="font-size:10px;font-weight:600;background:#FAEEDA;color:#854F0B;border-radius:10px;padding:1px 7px">hors forfait</span>' : '';
+  var kpis = [];
+  var montrerCouts = !MODE_FORFAIT || ABO || aHF;
+  if(montrerCouts){
+    var detail = ABO ? 'dont abonnement '+fmtF(r.abo)+' ('+String(Math.round(r.moisAbo*10)/10).replace('.',',')+' mois) &middot; hors forfait '+fmtF(r.hf)
+      : r.nbHF+' intervention'+(r.nbHF>1?'s':'')+' livree'+(r.nbHF>1?'s':'');
+    kpis.push('<div class="kpi"><div class="kpi-lbl">Cout total interventions'+lib+'</div><div class="kpi-val" style="color:#185FA5">'+fmtF(r.total)+' FCFA</div>'+sous(detail)+'</div>');
+    kpis.push('<div class="kpi"><div class="kpi-lbl">Cout moyen par vehicule'+lib+'</div><div class="kpi-val">'+(r.nbVeh ? fmtF(r.total/r.nbVeh)+' FCFA' : '—')+'</div>'
+      + sous(r.nbVeh ? r.nbVeh+' vehicule'+(r.nbVeh>1?'s':'')+(ABO && r.abo>0 ? ' (flotte au forfait + hors forfait)' : ' entretenu'+(r.nbVeh>1?'s':'')) : 'aucune intervention livree')+'</div>');
+    if(!MODE_FORFAIT || ABO){
+      var ck = coutAuKmHistorique(passages);
+      kpis.push('<div class="kpi" title="Couts apres le premier releve de kilometrage, divises par les km parcourus entre le premier et le dernier releve de chaque vehicule. Calcule sur tout l\'historique.'+(ABO?' Abonnement compris.':'')+'"><div class="kpi-lbl">Cout au kilometre parcouru &#9432;</div>'
+        + '<div class="kpi-val" style="color:#534AB7">'+(ck.cout===null ? '—' : fmtF(ck.cout)+' FCFA/km')+'</div>'
+        + sous(ck.cout===null ? 'releves de kilometrage insuffisants' : fmtF(ck.dep)+' FCFA pour '+fmtF(ck.km)+' km — '+ck.nb+' vehicule'+(ck.nb>1?'s':'')+', tout l\'historique')+'</div>');
+    }
+  }
+  kpis.push('<div class="kpi"><div class="kpi-lbl">Taux de retour</div><div class="kpi-val" style="color:'+(nbRet?'#A32D2D':'#3B6D11')+'">'+(principaux.length ? Math.round(nbRet*100/principaux.length)+' %' : '—')+'</div>'
+    + sous(nbRet+' retour'+(nbRet>1?'s':'')+' sur '+principaux.length+' passage'+(principaux.length>1?'s':'')+' entre'+(principaux.length>1?'s':''))+'</div>');
+  return '<div style="font-size:12px;font-weight:700;color:#555;margin:4px 0 8px">Couts et qualite — '+libellePeriode()+'</div>'
+    + '<div class="kgrid k'+Math.min(4, kpis.length)+'">'+kpis.join('')+'</div>';
+}
+
 var DEVIS_ATTENTE_ST = ['devis_termine','devis_envoye','modifier_devis','prospect','prospect_envoye'];
 var MAINT_PERIODE = 'mois', MAINT_DEB = null, MAINT_FIN = null;
 function bornesMaintenance(){
@@ -1822,19 +1990,7 @@ function htmlIndicateursFlotte(passages, groupes, cat){
   h += '<div class="kpi"><div class="kpi-lbl">Factures en attente client</div><div class="kpi-val" style="color:'+(factAttClient?'#534AB7':'#1a1a1a')+'">'+fmtF(factAttClient)+' FCFA</div><div style="font-size:10px;color:#999;margin-top:3px">'+nbFAC+' vehicule'+(nbFAC>1?'s':'')+' livre'+(nbFAC>1?'s':'')+' — documents attendus</div></div>';
   h += '<div class="kpi"><div class="kpi-lbl">Devis en attente de validation</div><div class="kpi-val" style="color:'+(devisAttente?'#854F0B':'#1a1a1a')+'">'+fmtF(devisAttente)+' FCFA</div><div style="font-size:10px;color:#999;margin-top:3px">'+nbDA+' devis a valider</div></div>';
   h += '</div>';
-  // total maintenance avec sa propre periode
-  var tm = totalMaintenance(passages);
-  var chip = function(p, lib){ return '<button class="btn-filter'+(MAINT_PERIODE===p?' active':'')+'" style="padding:5px 11px" onclick="choisirPeriodeMaintenance(\''+p+'\')">'+lib+'</button>'; };
-  var dv = function(t){ return t && t!==Infinity ? new Date(t).toISOString().slice(0,10) : ''; };
-  h += '<div class="kpi" style="margin:-8px 0 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">'
-    + '<div><div class="kpi-lbl">Total maintenance — '+libellePeriodeMaintenance()+'</div><div class="kpi-val" style="color:#3B6D11">'+fmtF(tm.total)+' FCFA</div>'
-    + '<div style="font-size:10px;color:#999;margin-top:3px">'+tm.nb+' intervention'+(tm.nb>1?'s':'')+' livree'+(tm.nb>1?'s':'')+' sur la periode</div></div>'
-    + '<div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
-    + chip('mois','Mois en cours') + chip('trimestre','Trimestre') + chip('tous','Tous')
-    + '<input type="date" class="date-input" id="maintDeb" value="'+(MAINT_PERIODE==='custom'?dv(MAINT_DEB):'')+'" style="padding:5px 8px"><span class="filter-label">a</span>'
-    + '<input type="date" class="date-input" id="maintFin" value="'+(MAINT_PERIODE==='custom'?dv(MAINT_FIN):'')+'" style="padding:5px 8px">'
-    + '<button class="btn-filter'+(MAINT_PERIODE==='custom'?' active':'')+'" style="padding:5px 11px" onclick="choisirPeriodeMaintenance(\'custom\')">OK</button>'
-    + '</div></div>';
+  h += htmlBlocCouts(passages);   // 02/12/2026 : couts de la periode choisie en haut de la page
   return h;
 }
 var VUE_HISTORIQUE = false;
@@ -1893,14 +2049,17 @@ function renderTableauxClientDevis(passages){
 // l'abonnement) comme chez un client devis, avec une pastille. La facture de
 // l'abonnement forfait et son reglement ne sont pas repris ici.
 var PERF = {livres:{p:'mois', d:null, f:null}, interv:{p:'mois', d:null, f:null}};
-function bornesPerF(cle){
+function bornesPerF(cle){ return bornesPeriode(); }
+function libellePerF(cle){ return libellePeriode(); }
+function htmlChipsPerF(cle){ return ''; }
+function bornesPerF_ancien(cle){
   var o = PERF[cle], n = new Date(), j0 = new Date(n.getFullYear(), n.getMonth(), n.getDate());
   if(o.p==='jour') return [j0.getTime(), j0.getTime()+86400000-1];
   if(o.p==='semaine'){ var dl = (j0.getDay()+6)%7, lu = new Date(j0.getFullYear(), j0.getMonth(), j0.getDate()-dl); return [lu.getTime(), lu.getTime()+7*86400000-1]; }
   if(o.p==='custom' && o.d && o.f) return [o.d, o.f];
   return [new Date(n.getFullYear(), n.getMonth(), 1).getTime(), new Date(n.getFullYear(), n.getMonth()+1, 1).getTime()-1];
 }
-function libellePerF(cle){
+function libellePerF_ancien(cle){
   var o = PERF[cle], b = bornesPerF(cle), mois = ['janvier','fevrier','mars','avril','mai','juin','juillet','aout','septembre','octobre','novembre','decembre'];
   if(o.p==='jour') return 'aujourd\'hui ('+fmtD(b[0])+')';
   if(o.p==='semaine') return 'cette semaine (du '+fmtD(b[0])+' au '+fmtD(b[1])+')';
@@ -1917,7 +2076,7 @@ function choisirPerF(cle, per){
   }
   o.p = per; renderDashboard();
 }
-function htmlChipsPerF(cle){
+function htmlChipsPerF_ancien(cle){
   var o = PERF[cle];
   var chip = function(p, lib){ return '<button class="btn-filter'+(o.p===p?' active':'')+'" style="padding:5px 11px" onclick="choisirPerF(\''+cle+'\',\''+p+'\')">'+lib+'</button>'; };
   var dv = function(t){ return t ? new Date(t).toISOString().slice(0,10) : ''; };
@@ -1962,7 +2121,7 @@ function renderTableauxClientForfait(passages){
   h += kpiHtml('Immobilisation moyenne', immo===null ? '—' : immo.toFixed(1).replace('.',',')+' j');
   h += kpiHtml('Kilometrage moyen', kmMoy===null ? '—' : fmtF(kmMoy)+' km');
   h += '<div class="kpi"><div class="kpi-lbl">Retours atelier</div><div class="kpi-val" style="color:'+(nbRet?'#A32D2D':'#3B6D11')+'">'+nbRet+'</div>'
-    + '<div style="font-size:10px;color:#999;margin-top:3px">'+(principaux.length ? Math.round(nbRet*100/principaux.length)+' % des '+principaux.length+' passages' : 'aucun passage')+'</div></div>';
+    + '<div style="font-size:10px;color:#999;margin-top:3px">depuis le debut — '+(principaux.length ? Math.round(nbRet*100/principaux.length)+' % des '+principaux.length+' passages' : 'aucun passage')+'</div></div>';
   // 24/11/2026 : age moyen de la flotte + nombre total d'interventions (depuis le debut)
   var gAge = regrouperParImmatriculation(passages), nbAge = gAge.filter(function(x){ return x.ageAnnees!==null; }).length;
   h += '<div class="kpi"><div class="kpi-lbl">Age moyen des vehicules</div><div class="kpi-val">'+formaterAgeMoyen(gAge)+'</div>'
@@ -1989,15 +2148,17 @@ function renderTableauxClientForfait(passages){
     + '<div><div class="kpi-lbl">Nombre d\'interventions — '+libellePerF('interv')+'</div><div class="kpi-val" style="color:#185FA5">'+dansI.length+'</div>'
     + '<div style="font-size:10px;color:#999;margin-top:3px">'+nbILiv+' livree'+(nbILiv>1?'s':'')+' &middot; '+nbIEnc+' en cours &middot; dont '+nbINouv+' entree'+(nbINouv>1?'s':'')+' sur la periode'
     + (nbIH ? ' &middot; '+nbIF+' forfait / '+nbIH+' hors forfait' : '')+'</div></div>'
-    + '<div style="margin-left:auto">'+htmlChipsPerF('interv')+'</div></div>';
+    + '</div>';
+  h += htmlBlocCouts(passages);   // 02/12/2026 : couts (abonnement si autorise + hors forfait) et taux de retour de la periode
   // ── indicateurs hors forfait (factures en plus de l'abonnement)
   if(aHF){
-    var factDep = passages.filter(function(p){ return (p.status==='facture_deposee'||p.status==='dossier_cloture') && totalDevisPassage(p) > (parseFloat(p.montantPaye)||0) + 0.5; });
+    // 02/12/2026 : les dossiers ASSURANCE (factures a l'assureur) ne sont pas du hors forfait
+    var factDep = passages.filter(function(p){ return !estAssurance(p) && (p.status==='facture_deposee'||p.status==='dossier_cloture') && totalDevisPassage(p) > (parseFloat(p.montantPaye)||0) + 0.5; });
     var resteTotal = factDep.reduce(function(s,p){ return s+Math.max(0,totalDevisPassage(p)-(parseFloat(p.montantPaye)||0)); },0);
     var factAttClient = 0, nbFAC = 0, devisAttente = 0, nbDA = 0;
-    cat.livre.forEach(function(g){ var m = montantFamille(g.courant, g.dcs); if(m>0){ factAttClient += m; nbFAC++; } });
+    cat.livre.forEach(function(g){ if(estAssurance(g.courant)) return; var m = montantFamille(g.courant, g.dcs); if(m>0){ factAttClient += m; nbFAC++; } });
     cat.en_cours.concat(cat.differe).forEach(function(g){
-      [g.courant].concat(g.dcs).forEach(function(d){ if(DEVIS_ATTENTE_ST.indexOf(d.status)>=0){ var m2 = totalDevisPassage(d); if(m2>0){ devisAttente += m2; nbDA++; } } });
+      [g.courant].concat(g.dcs).forEach(function(d){ if(!estAssurance(d) && DEVIS_ATTENTE_ST.indexOf(d.status)>=0){ var m2 = totalDevisPassage(d); if(m2>0){ devisAttente += m2; nbDA++; } } });
     });
     h += '<div class="kgrid k3" style="margin-bottom:6px">';
     h += kpiHF('Total factures en cours', fmtF(resteTotal)+' FCFA', resteTotal>0?'#A32D2D':'#3B6D11', factDep.length+' facture'+(factDep.length>1?'s':'')+' deposee'+(factDep.length>1?'s':'')+' non soldee'+(factDep.length>1?'s':''));
@@ -2028,7 +2189,7 @@ function renderTableauxClientForfait(passages){
   });
   livres.sort(function(a,b){ return (b.courant.livraison||0)-(a.courant.livraison||0); });
   h += panneau(C_LIVPER, htmlTableauVehiculesDevis('Vehicules livres — '+libellePerF('livres'), livres, C_LIVPER, 'Aucun vehicule livre sur cette periode.', 'livres_per',
-    '<div style="margin:-4px 0 10px">'+htmlChipsPerF('livres')+'</div>'));
+    ''));
   if(aHF){
     h += panneau(C_LIVRE, htmlTableauVehiculesDevis('Hors forfait livres — en attente de vos documents (ordre de reparation, bon de commande...)', cat.livre, C_LIVRE, 'Aucun vehicule hors forfait livre en attente de documents.', 'livre'));
     h += panneau(C_FACT, htmlTableauFacturesAttente(passages));
@@ -2118,6 +2279,7 @@ function ouvrirListeCtEcheance(){
 }
 
 function fermerDetail(){
+  var dm = document.getElementById('detailModal'); if(dm) dm.style.maxWidth = '';
   document.getElementById('detailOverlay').style.display = 'none';
 }
 
