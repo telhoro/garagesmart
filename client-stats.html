@@ -145,13 +145,26 @@ function debutAbo(){
   var t = null; P.forEach(function(p){ if(estForfaitP(p) && p.entree && (!t || p.entree<t)) t = p.entree; });
   if(!t) return null; var d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
 }
-// mois d'abonnement dus sur [a,b] ; entier = un mois commence est du ; sinon au prorata des jours
+// v.36 : chaque mois AVEC interventions, GarageOS repartit l'abonnement entre les dossiers livres
+// (20 % selon le nombre d'interventions, 80 % selon les depenses reelles) -> p.aboPart.
+// Un mois SANS intervention reste reparti a parts egales entre les vehicules au forfait.
+function cleMois(t){ var d = new Date(t); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+function moisRep(){ var o = {}; ((ABO && ABO.moisRepartis) || []).forEach(function(m){ o[m] = true; }); return o; }
+// mois d'abonnement NON repartis par dossier sur [a,b] ; entier = un mois commence est du ; sinon au prorata des jours
 function moisAbo(a, b, entier){
   var deb = debutAbo(); if(deb===null) return 0;
   var s = Math.max(a, deb), e = Math.min(b, Date.now()); if(!(e >= s)) return 0;
-  if(entier){ var ds = new Date(s), de = new Date(e); return (de.getFullYear()-ds.getFullYear())*12 + (de.getMonth()-ds.getMonth()) + 1; }
-  return (e-s+1)/JOUR/MOIS_J;
+  var rep = moisRep(), tot = 0, d = new Date(new Date(s).getFullYear(), new Date(s).getMonth(), 1);
+  while(d.getTime() <= e){
+    var m0 = d.getTime(), m1 = new Date(d.getFullYear(), d.getMonth()+1, 1).getTime()-1;
+    if(!rep[cleMois(m0)]) tot += entier ? 1 : (Math.min(m1, e) - Math.max(m0, s) + 1)/JOUR/MOIS_J;
+    d = new Date(d.getFullYear(), d.getMonth()+1, 1);
+  }
+  return tot;
 }
+// part d'abonnement attribuee a un dossier (compte autorise seulement)
+function aboPart(p){ return (ABO && p.aboPart > 0 && estLivre(p)) ? p.aboPart : 0; }
+function aboParts(a, b, cleV){ return principaux().reduce(function(s, p){ var ap = aboPart(p); if(!ap || (cleV && cle(p.immat)!==cleV)) return s; var l = dateLiv(p); return (l && l>=a && l<=b) ? s+ap : s; }, 0); }
 function periodeEntiere(){ return ['mois','trimestre','annee','tout'].indexOf(PERIODE.p)>=0; }
 
 // ── periode
@@ -245,7 +258,7 @@ function indicateursPlage(t0, t1, entier){
   var liv = pr.filter(function(p){ var l = dateLiv(p); return l && l>=t0 && l<=t1; });
   var recus = pr.filter(function(p){ return p.entree && p.entree>=t0 && p.entree<=t1; });
   var hf = liv.reduce(function(s,p){ return s+coutPassage(p); },0), livHF = liv.filter(function(p){ return coutPassage(p)>0; });
-  var mAbo = ABO ? moisAbo(t0, t1, entier) : 0, abo = aboMensuel()*mAbo;
+  var mAbo = ABO ? moisAbo(t0, t1, entier) : 0, abo = ABO ? aboParts(t0, t1) + aboMensuel()*mAbo : 0;
   var veh = {}; livHF.forEach(function(p){ veh[cle(p.immat)] = true; }); if(abo>0) Object.keys(vehForfait()).forEach(function(k){ veh[k] = true; });
   var nv = Object.keys(veh).length, km = 0, e = Math.min(t1, Date.now());
   segmentsKm().forEach(function(sg){ km += kmDansPlage(sg, t0, e); });
@@ -262,7 +275,7 @@ function renderPage(){
   var pr = principaux();
   var h = '<div class="toolbar"><div style="font-size:18px;font-weight:700;margin-right:auto">Statistiques — '+libPeriode()+'</div></div>';
   h += '<div style="margin:-6px 0 16px">'+htmlPeriode()+'</div>';
-  if(MODE_FORFAIT) h += '<div class="info">'+(ABO ? 'Les couts comprennent l\'abonnement forfait ('+fmtF(aboMensuel())+' FCFA par mois pour vos vehicules au forfait) et les travaux hors forfait. Les dossiers assurance ne sont pas comptes.'
+  if(MODE_FORFAIT) h += '<div class="info">'+(ABO ? 'Les couts comprennent l\'abonnement forfait ('+fmtF(aboMensuel())+' FCFA par mois pour vos vehicules au forfait) et les travaux hors forfait. Chaque mois, l\'abonnement est reparti entre les interventions du mois : 20 % a parts egales, 80 % selon les depenses reelles de chaque intervention (un mois sans intervention est reparti a parts egales entre les vehicules). Les dossiers assurance ne sont pas comptes.'
     : 'Vos vehicules au forfait sont couverts par l\'abonnement : les couts affiches ne concernent que les travaux <strong>hors forfait</strong>. Les dossiers assurance ne sont pas comptes.')+'</div>';
   else h += '<div class="info">Couts : interventions livrees, au prix facture (devis + complements acceptes). Les dossiers assurance, factures a l\'assureur, ne sont pas comptes.</div>';
   var kpis = [];
@@ -311,7 +324,7 @@ function premiereAnnee(){ var t = null; principaux().forEach(function(p){ if(p.e
 function serieCouts(an){
   var v = [0,0,0,0,0,0,0,0,0,0,0,0], n = [0,0,0,0,0,0,0,0,0,0,0,0], ab = [0,0,0,0,0,0,0,0,0,0,0,0];
   principaux().forEach(function(p){ var l = dateLiv(p); if(!l) return; var d = new Date(l); if(d.getFullYear()!==an) return; var c = coutPassage(p); if(c>0){ v[d.getMonth()] += c; n[d.getMonth()]++; } });
-  if(ABO){ var m = aboMensuel(); for(var i=0;i<12;i++){ var a = new Date(an,i,1).getTime(), b = new Date(an,i+1,1).getTime()-1; if(moisAbo(a, b, true) > 0){ ab[i] = m; v[i] += m; } } }
+  if(ABO){ var m = aboMensuel(); for(var i=0;i<12;i++){ var a = new Date(an,i,1).getTime(), b = new Date(an,i+1,1).getTime()-1; var x = aboParts(a, b) + m*moisAbo(a, b, true); ab[i] = x; v[i] += x; } }
   return {v:v, n:n, ab:ab};
 }
 function serieInterv(an){
@@ -436,7 +449,7 @@ function barresH(lignes, couleur){
 function analysesMarques(){
   var b = bornes(), b1 = Math.min(b[1], Date.now()), pm = {}, mAbo = ABO ? moisAbo(b[0], b[1], periodeEntiere()) : 0, part = partVeh();
   principaux().forEach(function(p){ var l = dateLiv(p); if(!l || l<b[0] || l>b[1]) return; var m = nomMarque(p), o = pm[m] || (pm[m] = {m:m, cout:0, n:0, nPay:0, veh:{}});
-    o.n++; var c = coutPassage(p); if(c>0){ o.cout += c; o.nPay++; } o.veh[cle(p.immat)] = true; });
+    o.n++; var c = coutPassage(p); if(c>0){ o.cout += c; o.nPay++; } var ap = aboPart(p); if(ap) o.cout += ap; o.veh[cle(p.immat)] = true; });
   if(ABO && mAbo > 0){ var vf = vehForfait(), vu = {}; principaux().forEach(function(p){ var k = cle(p.immat); if(vf[k] && !vu[k]){ vu[k] = true; var m = nomMarque(p), o = pm[m] || (pm[m] = {m:m, cout:0, n:0, nPay:0, veh:{}}); o.cout += part*mAbo; o.veh[k] = true; } }); }
   var marques = Object.keys(pm).map(function(k){ var o = pm[k]; o.nv = Object.keys(o.veh).length; return o; });
   // 02/12/2026 : composition du parc du client par marque (tous ses vehicules, hors periode)
@@ -451,7 +464,7 @@ function analysesMarques(){
   var totC = marques.reduce(function(t,o){ return t+o.cout; },0), totN = marques.reduce(function(t,o){ return t+o.n; },0);
   if(coutsVisibles()){
     var rc = marques.filter(function(o){ return o.cout > 0; }).sort(function(a,b){ return b.cout-a.cout; });
-    h += '<div><div class="st">Repartition du cout'+libCout()+'</div><div class="muted" style="margin-bottom:6px">Total '+fmtF(totC)+' FCFA'+(ABO?' (abonnement reparti par vehicule compris)':'')+'</div>'
+    h += '<div><div class="st">Repartition du cout'+libCout()+'</div><div class="muted" style="margin-bottom:6px">Total '+fmtF(totC)+' FCFA'+(ABO?' (abonnement compris, reparti selon les depenses reelles de chaque mois)':'')+'</div>'
       + (rc.length ? barresH(rc.map(function(o){ var pct = o.cout*100/totC; return {lib:o.m, val:o.cout, sous:pluriel(o.nv,'vehicule'), txt:'<strong>'+fmtF(o.cout)+'</strong> <span class="muted">'+fmt1(pct)+' %</span>', tip:'<strong>'+esc(o.m)+'</strong><br>'+fmtF(o.cout)+' FCFA — '+fmt1(pct)+' % du total'}; }), '#257de0') : '<div class="empty">Aucun cout sur la periode.</div>') + '</div>';
   }
   var ri = marques.filter(function(o){ return o.n>0; }).sort(function(a,b){ return b.n-a.n || a.m.localeCompare(b.m); });
@@ -499,7 +512,7 @@ function calcVehicules(){
   });
   var kmP = {}; segmentsKm().forEach(function(sg){ var k = kmDansPlage(sg, b[0], b1); if(k>0) kmP[sg.v] = (kmP[sg.v]||0)+k; });
   var vl = Object.keys(parV).map(function(k){ var o = parV[k];
-    o.abo = (ABO && vf[k]) ? part*mAbo : 0; o.cout = o.hf + o.abo; o.immob = moyenne(o.im); o.kmP = kmP[k] ? Math.round(kmP[k]) : null;
+    o.abo = (ABO && vf[k]) ? aboParts(b[0], b[1], k) + part*mAbo : 0; o.cout = o.hf + o.abo; o.immob = moyenne(o.im); o.kmP = kmP[k] ? Math.round(kmP[k]) : null;
     o.ckm = (o.cout && o.kmP && coutKmVisible()) ? o.cout/o.kmP : null; o.forfaitSeul = o.forfait && !o.hf && !o.abo; return o; });
   return {liste: vl, part: part};
 }
@@ -528,7 +541,7 @@ function tableauVehicules(){
       + (cv ? '<td class="num" style="font-weight:700;white-space:nowrap">'+(o.forfaitSeul ? '<span class="muted" style="font-weight:400">Forfait</span>' : fmtF(o.cout))+(o.abo?'<div class="muted" style="font-weight:400">dont abonnement '+fmtF(o.abo)+'</div>':'')+'</td>' : '')
       + (cv && coutKmVisible() ? '<td class="num" style="white-space:nowrap">'+(o.ckm===null?'—':fmtF(o.ckm)+' <span class="muted">FCFA/km</span>')+'</td>' : '') + '</tr>';
   });
-  h += '</tbody></table></div><div class="muted" style="margin-top:6px">Interventions, immobilisation, retours et couts : periode choisie. Km parcourus : estimation a partir des releves.'+(ABO?' Le cout d\'un vehicule au forfait comprend sa part d\'abonnement ('+fmtF(part)+' FCFA par mois).':'')+'</div>';
+  h += '</tbody></table></div><div class="muted" style="margin-top:6px">Interventions, immobilisation, retours et couts : periode choisie. Km parcourus : estimation a partir des releves.'+(ABO?' Le cout d\'un vehicule au forfait comprend la part d\'abonnement attribuee a ses interventions du mois (selon leurs depenses reelles), plus une part egale les mois sans aucune intervention.':'')+'</div>';
   return h + boutons('pan_veh','vehicules') + '</div>';
 }
 

@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-02.35';
+var GOS_VERSION = '2026-12-02.36';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -41136,7 +41136,10 @@ var GOS_PORTAIL = (function(){
     if(!actif() || typeof CLIENT_ACCOUNTS !== 'object' || !fbDb) return;
     Object.keys(CLIENT_ACCOUNTS).forEach(function(uid){
       var c = CLIENT_ACCOUNTS[uid]; if(!c || !c.clientNom) return;
-      var s = JSON.stringify(dossiersDu(c).map(projeter)), f = abonnementPour(c), h = empreinte(s + '|' + (f || ''));
+      // v.36 : part d'abonnement par dossier, seulement pour un compte autorise a voir le cout du forfait
+      var rep = (c.voirCoutForfait === true) ? repartitionAbonnement(c.clientNom) : null;
+      var s = JSON.stringify(dossiersDu(c).map(function(v){ var o = projeter(v); if(rep && rep.parDossier[v.id] !== undefined) o.aboPart = rep.parDossier[v.id]; return o; }));
+      var f = abonnementPour(c, rep), h = empreinte(s + '|' + (f || ''));
       if(derniers[uid] === h) return;
       fbDb.ref('gos_portail/' + uid).set({vehicules: s, majLe: firebase.database.ServerValue.TIMESTAMP, majPar: GOS_AUTH.uid})
         .then(function(){
@@ -41150,7 +41153,46 @@ var GOS_PORTAIL = (function(){
   // v.35 : COUT DU FORFAIT sur le portail — uniquement pour un compte coche « Voir le cout du forfait »
   // (ex. directeur oui, chef de departement non). Montant mensuel fixe, date de debut du contrat et
   // nombre de vehicules au forfait du client (pour la part de chaque vehicule).
-  function abonnementPour(c){
+  // v.36 : REPARTITION MENSUELLE DE L'ABONNEMENT entre les dossiers forfait livres dans le mois
+  // (decision Direction 02/12/2026) : 20 % selon le nombre d'interventions, 80 % au prorata des
+  // depenses reelles (pieces dont l'achat a ete valide par la Direction, au prix d'achat, devis
+  // complementaires compris). Retours atelier et dossiers assurance exclus. Calcul sur TOUTE la
+  // flotte du client ; seul le montant attribue part au portail, jamais les prix d'achat.
+  // Un mois sans intervention n'est pas reparti ici : le portail le repartit par vehicule.
+  var PART_FIXE_ABO = 0.20;
+  function moisCle(t){ var d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+  function depenseReelle(v){
+    return ((v.chiffrage && v.chiffrage.lignes) || []).filter(function(l){ return (l.piece || '').trim() && l.valideDir === true; })
+      .reduce(function(s, l){ return s + (parseFloat(l.prixAchat) || 0) * (parseInt(l.qte) || 1); }, 0);
+  }
+  function repartitionAbonnement(nomClient){
+    var k = hfNorm(nomClient);
+    var fc = FORFAITS_CLIENTS.find(function(x){ return hfNorm(x.client) === k; });
+    var mensuel = fc ? (parseFloat(fc.montantMensuel) || 0) : forfaitMensuelEffectifClient(fc ? fc.client : nomClient);
+    var res = {parDossier: {}, mois: []};
+    if(!(mensuel > 0)) return res;
+    var debut = fc && fc.dateDebut ? new Date(new Date(fc.dateDebut).getFullYear(), new Date(fc.dateDebut).getMonth(), 1).getTime() : 0;
+    var parMois = {}, dcs = {};
+    vehicles.forEach(function(d){ if(d && d.isDevisCompl && d.parentId) (dcs[d.parentId] = dcs[d.parentId] || []).push(d); });
+    vehicles.forEach(function(v){
+      if(!v || v.isDevisCompl || v.isProspect || v.typeClient !== 'forfait' || estDossierAssurance(v) || hfNorm(v.client) !== k) return;
+      if(v.nature === 'Retour client' || v.clotureForcee || v.devisAbandonne) return;
+      var l = dateLivraisonReelle(v); if(!l || l < debut || l > Date.now()) return;
+      var dep = depenseReelle(v);
+      (dcs[v.id] || []).forEach(function(d){ dep += depenseReelle(d); });
+      (parMois[moisCle(l)] = parMois[moisCle(l)] || []).push({id: v.id, dep: dep});
+    });
+    Object.keys(parMois).forEach(function(m){
+      var l = parMois[m], n = l.length, tot = l.reduce(function(s, x){ return s + x.dep; }, 0);
+      l.forEach(function(x){
+        var part = tot > 0 ? mensuel * (PART_FIXE_ABO / n + (1 - PART_FIXE_ABO) * x.dep / tot) : mensuel / n;
+        res.parDossier[x.id] = Math.round(part);
+      });
+      res.mois.push(m);
+    });
+    return res;
+  }
+  function abonnementPour(c, rep){
     if(!c || c.voirCoutForfait !== true) return null;
     var k = hfNorm(c.clientNom);
     var fc = FORFAITS_CLIENTS.find(function(x){ return hfNorm(x.client) === k; });
@@ -41160,7 +41202,8 @@ var GOS_PORTAIL = (function(){
     var immats = {};
     vehicles.forEach(function(v){ if(v && v.typeClient === 'forfait' && !estDossierAssurance(v) && !v.isProspect && hfNorm(v.client) === k) immats[String(v.immat || '').toUpperCase().replace(/[\s-]/g, '')] = true; });
     delete immats[''];
-    return JSON.stringify({mensuel: Math.round(mensuel), debut: (fc && fc.dateDebut) || null, nbVehicules: Object.keys(immats).length || 1});
+    return JSON.stringify({mensuel: Math.round(mensuel), debut: (fc && fc.dateDebut) || null, nbVehicules: Object.keys(immats).length || 1,
+      moisRepartis: (rep || repartitionAbonnement(c.clientNom)).mois});   // v.36 : mois repartis par dossier
   }
   function planifier(){
     clearTimeout(minuterie); minuterie = setTimeout(publier, 1500);
@@ -41168,7 +41211,7 @@ var GOS_PORTAIL = (function(){
   }
   // v.28 : republier tout de suite, meme si rien n'a change depuis la derniere publication
   function forcer(){ derniers = {}; publier(); }
-  return {planifier: planifier, publier: publier, projeter: projeter, forcer: forcer, actif: actif};
+  return {planifier: planifier, publier: publier, projeter: projeter, forcer: forcer, actif: actif, repartitionAbonnement: repartitionAbonnement};
 })();
 
 // ---------------------------------------------------------------- comptes du personnel

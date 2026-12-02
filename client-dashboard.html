@@ -762,11 +762,11 @@ function ouvrirHistoriqueVehicule(immat){
   var coutHF = livres.reduce(function(s,p){ return s+coutP(p); },0);
   var aForfait = principaux.some(estForfaitP), aHF = principaux.some(function(p){ return p.typeClient!=='forfait' && !estAssurance(p); });
   // part d'abonnement de ce vehicule (compte autorise seulement), depuis le debut du contrat ou son premier passage
-  var aboV = 0, moisV = 0;
+  var aboV = 0, moisV = 0, aboRepV = 0;
   if(ABO && aForfait){
     var deb = debutAbonnement(), prem = principaux.filter(estForfaitP).reduce(function(m,p){ return p.entree && (!m || p.entree<m) ? p.entree : m; }, null);
     var t0 = Math.max(deb||0, prem ? new Date(new Date(prem).getFullYear(), new Date(prem).getMonth(), 1).getTime() : 0);
-    if(t0){ var d0 = new Date(t0), n = new Date(); moisV = (n.getFullYear()-d0.getFullYear())*12 + (n.getMonth()-d0.getMonth()) + 1; aboV = partAbonnementVehicule()*moisV; }
+    if(t0){ moisV = moisNonRepartis(t0, Date.now(), true); aboRepV = aboPartsPlage(tousP, t0, Date.now()); aboV = aboRepV + partAbonnementVehicule()*moisV; }
   }
   var dur = livres.filter(function(p){ return p.entree && p.livraison && p.livraison>=p.entree; }).map(function(p){ return (p.livraison-p.entree)/JOUR_MS; });
   var immo = dur.length ? dur.reduce(function(s,j){ return s+j; },0)/dur.length : null;
@@ -789,7 +789,7 @@ function ouvrirHistoriqueVehicule(immat){
   // ── synthese
   var libCout = ABO && aForfait ? 'Cout total sur ce vehicule' : (MODE_FORFAIT ? 'Cout hors forfait sur ce vehicule' : 'Cout total sur ce vehicule');
   var valCout = (!aHF && !aboV) ? (aForfait ? 'Forfait' : '0 FCFA') : fmtF(coutHF+aboV)+' FCFA';
-  var detCout = aboV ? 'dont part d\'abonnement '+fmtF(aboV)+' ('+moisV+' mois &times; '+fmtF(partAbonnementVehicule())+') &middot; hors forfait '+fmtF(coutHF)
+  var detCout = aboV ? 'dont part d\'abonnement '+fmtF(aboV)+' &middot; hors forfait '+fmtF(coutHF)+'<br>selon les depenses reelles de chaque mois'+(moisV ? ' (+ '+moisV+' mois sans intervention &times; '+fmtF(partAbonnementVehicule())+')' : '')
     : (aHF ? livres.filter(function(p){ return coutP(p)>0; }).length+' intervention(s) livree(s)'+(aForfait?' hors forfait':'') : (aForfait ? 'couvert par l\'abonnement' : ''));
   html += '<div class="kgrid k4" style="margin-bottom:12px">'
     + '<div class="kpi" style="border-color:#BCD6EF;background:#F4F8FD"><div class="kpi-lbl">'+libCout+'</div><div class="kpi-val" style="color:#185FA5">'+valCout+'</div>'+sous(detCout)+'</div>'
@@ -802,10 +802,10 @@ function ouvrirHistoriqueVehicule(immat){
   html += '<div style="font-weight:700;font-size:13px;margin:6px 0">Recapitulatif des interventions</div>'
     + '<div style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Entree</th><th>Livraison</th><th>Motif</th><th style="text-align:right">Km</th><th style="text-align:right">Immob.</th><th>Statut</th><th style="text-align:right">Cout</th><th style="text-align:right">Cumul</th></tr></thead><tbody>';
   chrono.forEach(function(p, i){
-    var livre = LIV_ST.indexOf(p.status)>=0, c = coutP(p);
+    var livre = LIV_ST.indexOf(p.status)>=0, ap = (ABO && p.aboPart > 0) ? p.aboPart : 0, c = coutP(p) + ap;
     if(livre) cumul += c;
     var j = (p.entree && livre && p.livraison && p.livraison>=p.entree) ? (p.livraison-p.entree)/JOUR_MS : (p.entree && !livre ? (Date.now()-p.entree)/JOUR_MS : null);
-    var lib = p.typeClient==='forfait' ? '<span style="font-size:11px;color:#534AB7">Forfait</span>' : (estAssurance(p) ? '<span style="font-size:11px;color:#0F6E5C">Assurance</span>' : (c ? fmtF(c) : '—'));
+    var lib = p.typeClient==='forfait' ? (ap ? fmtF(ap)+'<div style="font-size:10px;font-weight:400;color:#534AB7">part d\'abonnement</div>' : '<span style="font-size:11px;color:#534AB7">Forfait</span>') : (estAssurance(p) ? '<span style="font-size:11px;color:#0F6E5C">Assurance</span>' : (c ? fmtF(c) : '—'));
     html += '<tr style="cursor:pointer" title="Voir le detail" onclick="var e=document.getElementById(\'hv_'+i+'\');if(e)e.scrollIntoView({behavior:\'smooth\',block:\'start\'})">'
       + '<td style="white-space:nowrap">'+fmtD(p.entree)+'</td><td style="white-space:nowrap">'+(livre && p.livraison ? fmtD(p.livraison) : '—')+'</td>'
       + '<td style="max-width:220px">'+escapeHtml(p.motif||'—')+(p.nature==='Retour client'?' <span class="badge b-red" style="font-size:10px">Retour</span>':'')+'</td>'
@@ -814,7 +814,9 @@ function ouvrirHistoriqueVehicule(immat){
       + '<td style="text-align:right;font-weight:700;white-space:nowrap">'+lib+(!livre && c ? '<div style="font-size:10px;font-weight:400;color:#999">non livre</div>' : '')+'</td>'
       + '<td style="text-align:right;color:#888;white-space:nowrap">'+(livre && c ? fmtF(cumul) : '')+'</td></tr>';
   });
-  html += '<tr><td colspan="6" style="text-align:right;font-weight:700">'+(MODE_FORFAIT?'Cout hors forfait des interventions livrees':'Cout total des interventions livrees')+'</td><td colspan="2" style="text-align:right;font-weight:800;color:#185FA5;white-space:nowrap">'+(aHF ? fmtF(coutHF)+' FCFA' : 'Forfait')+'</td></tr>';
+  var totRecap = coutHF + aboRepV;
+  html += '<tr><td colspan="6" style="text-align:right;font-weight:700">'+(MODE_FORFAIT && !ABO ?'Cout hors forfait des interventions livrees':'Cout total des interventions livrees')+'</td><td colspan="2" style="text-align:right;font-weight:800;color:#185FA5;white-space:nowrap">'+(totRecap ? fmtF(totRecap)+' FCFA' : (aForfait ? 'Forfait' : '0 FCFA'))+'</td></tr>';
+  if(ABO && moisV) html += '<tr><td colspan="8" style="text-align:right;font-size:11px;color:#888">+ '+fmtF(partAbonnementVehicule()*moisV)+' FCFA de part d\'abonnement pour '+moisV+' mois sans aucune intervention sur la flotte</td></tr>';
   html += '</tbody></table></div>';
 
   // ── detail de chaque intervention (de la plus recente a la plus ancienne)
@@ -1871,17 +1873,33 @@ function debutAbonnement(){
   var t = null; mesVehicules.forEach(function(p){ if(estForfaitP(p) && p.entree && (!t || p.entree < t)) t = p.entree; });
   if(!t) return null; var d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
 }
-// Nombre de mois d'abonnement dus sur [a, b] : un mois commence = un mois du (mois, trimestre, annee, tout),
-// au prorata des jours pour ce jour / semaine / 30 jours / dates libres. Jamais au-dela d'aujourd'hui.
-function moisAbonnement(a, b){
+// 02/12/2026 (v.36) : l'abonnement de chaque mois AVEC interventions est reparti par GarageOS entre les
+// dossiers livres ce mois-la (20 % selon le nombre d'interventions, 80 % selon les depenses reelles) :
+// chaque dossier porte sa part (p.aboPart). Un mois SANS intervention reste reparti a parts egales
+// entre les vehicules. Sans ces informations (ancienne version de GarageOS), tous les mois sont repartis par vehicule.
+function cleMoisP(t){ var d = new Date(t); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+function moisRepartis(){ var o = {}; ((ABO && ABO.moisRepartis) || []).forEach(function(m){ o[m] = true; }); return o; }
+// Mois d'abonnement NON repartis par dossier sur [a, b] : un mois commence = un mois du si « entier »,
+// sinon au prorata des jours. Jamais au-dela d'aujourd'hui.
+function moisNonRepartis(a, b, entier){
   var deb = debutAbonnement(); if(deb === null) return 0;
-  var s = Math.max(a, deb), e = Math.min(b, Date.now());
-  if(!(e >= s)) return 0;
-  if(['mois','trimestre','annee','tout'].indexOf(PERIODE.p) >= 0){
-    var ds = new Date(s), de = new Date(e);
-    return (de.getFullYear()-ds.getFullYear())*12 + (de.getMonth()-ds.getMonth()) + 1;
+  var s = Math.max(a, deb), e = Math.min(b, Date.now()); if(!(e >= s)) return 0;
+  var rep = moisRepartis(), tot = 0, d = new Date(new Date(s).getFullYear(), new Date(s).getMonth(), 1);
+  while(d.getTime() <= e){
+    var m0 = d.getTime(), m1 = new Date(d.getFullYear(), d.getMonth()+1, 1).getTime()-1;
+    if(!rep[cleMoisP(m0)]) tot += entier ? 1 : (Math.min(m1, e) - Math.max(m0, s) + 1) / JOUR_MS / MOIS_MOYEN_J;
+    d = new Date(d.getFullYear(), d.getMonth()+1, 1);
   }
-  return (e - s + 1) / JOUR_MS / MOIS_MOYEN_J;
+  return tot;
+}
+function moisAbonnement(a, b){ return moisNonRepartis(a, b, ['mois','trimestre','annee','tout'].indexOf(PERIODE.p) >= 0); }
+// parts d'abonnement des dossiers livres sur [a, b] (eventuellement d'un seul vehicule)
+function aboPartsPlage(passages, a, b, cleV){
+  return passages.reduce(function(s, p){
+    if(p.isDevisCompl || !(p.aboPart > 0) || LIV_ST.indexOf(p.status)<0) return s;
+    if(cleV && cleImmatP(p.immat) !== cleV) return s;
+    var l = p.livraison || p.factureDeposeeLe || 0; return (l >= a && l <= b) ? s + p.aboPart : s;
+  }, 0);
 }
 function dcsDuPassage(p, passages){ return passages.filter(function(d){ return d.isDevisCompl && d.parentId===p.id; }); }
 // Couts d'une periode : interventions LIVREES (date de livraison) hors forfait et hors assurance,
@@ -1894,7 +1912,7 @@ function coutsPeriode(passages, b0, b1){
     var m = montantFamille(p, dcsDuPassage(p, passages)); if(!(m > 0)) return;
     r.hf += m; r.nbHF++; r.vehHF[cleImmatP(p.immat)] = true;
   });
-  if(ABO){ r.moisAbo = moisAbonnement(b0, b1); r.abo = aboMensuelVisible() * r.moisAbo; }
+  if(ABO){ r.moisAbo = moisAbonnement(b0, b1); r.aboRep = aboPartsPlage(passages, b0, b1); r.abo = r.aboRep + aboMensuelVisible() * r.moisAbo; }
   r.total = r.hf + r.abo;
   var veh = {}; Object.keys(r.vehHF).forEach(function(k){ veh[k] = true; });
   if(ABO && r.abo > 0) vehiculesForfaitVisibles().forEach(function(k){ veh[k] = true; });
@@ -1917,7 +1935,7 @@ function coutAuKmHistorique(passages){
     var t0 = r[0].t, t1 = r[r.length-1].t;
     var c = o.p.filter(function(p){ return LIV_ST.indexOf(p.status)>=0 && p.typeClient!=='forfait' && !estAssurance(p) && (p.entree||0) > t0; })
       .reduce(function(s,p){ return s+montantFamille(p, dcsDuPassage(p, passages)); },0);
-    if(ABO && o.forfait) c += part * (t1 - t0) / JOUR_MS / MOIS_MOYEN_J;
+    if(ABO && o.forfait) c += aboPartsPlage(o.p, t0+1, t1) + part * moisNonRepartis(t0, t1, false);
     dep += c; km += dist; nb++;
   });
   return {cout: (km && dep) ? dep/km : null, dep: dep, km: km, nb: nb};
@@ -1933,7 +1951,7 @@ function htmlBlocCouts(passages){
   var kpis = [];
   var montrerCouts = !MODE_FORFAIT || ABO || aHF;
   if(montrerCouts){
-    var detail = ABO ? 'dont abonnement '+fmtF(r.abo)+' ('+String(Math.round(r.moisAbo*10)/10).replace('.',',')+' mois) &middot; hors forfait '+fmtF(r.hf)
+    var detail = ABO ? 'dont abonnement '+fmtF(r.abo)+' &middot; hors forfait '+fmtF(r.hf)+'<br>abonnement reparti selon les depenses reelles de chaque mois'
       : r.nbHF+' intervention'+(r.nbHF>1?'s':'')+' livree'+(r.nbHF>1?'s':'');
     kpis.push('<div class="kpi"><div class="kpi-lbl">Cout total interventions'+lib+'</div><div class="kpi-val" style="color:#185FA5">'+fmtF(r.total)+' FCFA</div>'+sous(detail)+'</div>');
     kpis.push('<div class="kpi"><div class="kpi-lbl">Cout moyen par vehicule'+lib+'</div><div class="kpi-val">'+(r.nbVeh ? fmtF(r.total/r.nbVeh)+' FCFA' : '—')+'</div>'
@@ -2052,7 +2070,7 @@ function calcParc(passages){
   });
   var kmP = {}; segmentsKmPortail(passages).forEach(function(sg){ var d = Math.max(sg.t0, b[0]), f = Math.min(sg.t1, b1); if(f > d) kmP[sg.v] = (kmP[sg.v]||0) + sg.km*(f-d)/(sg.t1-sg.t0); });
   return Object.keys(parV).map(function(k){ var o = parV[k];
-    o.forfait = !!vf[k]; o.abo = (ABO && vf[k]) ? part*mAbo : 0; o.cout = o.hf + o.abo; o.forfaitSeul = o.forfait && !o.hf && !o.abo;
+    o.forfait = !!vf[k]; o.abo = (ABO && vf[k]) ? aboPartsPlage(passages, b[0], b[1], k) + part*mAbo : 0; o.cout = o.hf + o.abo; o.forfaitSeul = o.forfait && !o.hf && !o.abo;
     o.immob = o.im.length ? o.im.reduce(function(s,x){ return s+x; },0)/o.im.length : null; o.kmP = kmP[k] ? Math.round(kmP[k]) : 0;
     o.ctEtat = statutEcheanceCt(o.ct); o.auGarage = !!o.ouvert; return o; });
 }
