@@ -12,6 +12,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .logo-icon{width:32px;height:32px;background:#185FA5;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:15px;font-weight:700}
 .client-name{font-weight:700;font-size:15px}.client-sub{font-size:11px;color:#999}
 .btn-top{border:1px solid #d0cec9;border-radius:7px;padding:6px 12px;font-size:12px;background:#fff;cursor:pointer;color:#1a1a1a;text-decoration:none;display:inline-block}
+.btn-top.actif{background:#185FA5;color:#fff;border-color:#185FA5}
 .container{max-width:1157px;margin:0 auto;padding:20px}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -52,7 +53,13 @@ table.nu td{border:none;padding:4px 6px;vertical-align:middle}
     <div class="logo-icon">G</div>
     <div><div class="client-name" id="topClientName">—</div><div class="client-sub" id="topClientSub">—</div></div>
   </div>
-  <div style="display:flex;gap:8px"><a class="btn-top" href="client-dashboard.html#parc">&#x1F697; Parc auto</a><a class="btn-top" href="client-dashboard.html">&larr; Retour au tableau de bord</a></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <a class="btn-top" href="client-dashboard.html">&#x1F3E0; Accueil</a>
+    <a class="btn-top" href="client-dashboard.html#parc">&#x1F697; Parc auto</a>
+    <a class="btn-top" href="client-dashboard.html#historique">&#x1F4CB; Historique</a>
+    <a class="btn-top actif" href="client-stats.html">&#128202; Statistiques</a>
+    <button class="btn-top" onclick="auth.signOut().then(function(){ location.href='client.html'; })">Deconnexion</button>
+  </div>
 </div>
 <div class="container" id="mainContent"><div class="loading">Chargement...</div></div>
 <div class="overlay" id="apercuOverlay" onclick="if(event.target===this)fermerApercu()">
@@ -432,7 +439,13 @@ function analysesMarques(){
     o.n++; var c = coutPassage(p); if(c>0){ o.cout += c; o.nPay++; } o.veh[cle(p.immat)] = true; });
   if(ABO && mAbo > 0){ var vf = vehForfait(), vu = {}; principaux().forEach(function(p){ var k = cle(p.immat); if(vf[k] && !vu[k]){ vu[k] = true; var m = nomMarque(p), o = pm[m] || (pm[m] = {m:m, cout:0, n:0, nPay:0, veh:{}}); o.cout += part*mAbo; o.veh[k] = true; } }); }
   var marques = Object.keys(pm).map(function(k){ var o = pm[k]; o.nv = Object.keys(o.veh).length; return o; });
+  // 02/12/2026 : composition du parc du client par marque (tous ses vehicules, hors periode)
+  var parcM = {}; principaux().forEach(function(p){ var k = cle(p.immat); if(!k) return; var m = nomMarque(p); (parcM[m] = parcM[m] || {})[k] = true; });
+  var listeM = Object.keys(parcM).map(function(m){ return {m:m, n:Object.keys(parcM[m]).length}; }).sort(function(a,b){ return b.n-a.n || a.m.localeCompare(b.m); });
+  var totV = listeM.reduce(function(t,x){ return t+x.n; },0);
   var h = '<div class="panneau viz" id="pan_marques"><h3>Analyse par marque <span class="muted" style="font-weight:400">'+libPeriode()+'</span></h3>';
+  h += '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-2px 0 12px"><span class="muted">Votre parc : <strong style="color:#333">'+pluriel(totV,'vehicule')+'</strong> —</span>'
+    + listeM.map(function(x){ return '<span class="badge" style="background:#EEF5FC;color:#185FA5;font-size:11.5px">'+esc(x.m)+' : <strong>'+x.n+'</strong> vehicule'+(x.n>1?'s':'')+' <span style="font-weight:400">('+Math.round(x.n*100/(totV||1))+' %)</span></span>'; }).join('')+'</div>';
   if(!marques.length) return h + '<div class="empty">Aucune intervention livree sur la periode.</div></div>';
   h += '<div class="grille2">';
   var totC = marques.reduce(function(t,o){ return t+o.cout; },0), totN = marques.reduce(function(t,o){ return t+o.n; },0);
@@ -463,8 +476,8 @@ function analysesMarques(){
       + (ck.length ? barresH(ck.map(function(o){ var c = o.dep/o.km; return {lib:o.m, val:c, sous:fmtF(o.km)+' km', txt:'<strong>'+fmtF(c)+'</strong> <span class="muted">FCFA/km</span>', tip:'<strong>'+esc(o.m)+'</strong><br>'+fmtF(o.dep)+' FCFA pour '+fmtF(o.km)+' km'}; }), '#6a4ce2') : '<div class="empty">Donnees insuffisantes sur la periode.</div>') + '</div>';
   }
   h += '</div>';
-  TABLES.marques = {titre:'Analyse par marque — '+libPeriode(), colonnes:['Marque','Interventions livrees','Vehicules'].concat(coutsVisibles()?['Cout'+libCout()+' (FCFA)','Part du cout (%)']:[]).concat(['Km parcourus (estimation)']),
-    lignes: marques.sort(function(a,b){ return b.cout-a.cout || b.n-a.n; }).map(function(o){ return [o.m, o.n, o.nv].concat(coutsVisibles()?[Math.round(o.cout), totC?Math.round(o.cout*1000/totC)/10:'']:[]).concat([(pk[o.m]||{}).km ? Math.round(pk[o.m].km) : '']); })};
+  TABLES.marques = {titre:'Analyse par marque — '+libPeriode(), colonnes:['Marque','Vehicules du parc','Interventions livrees','Vehicules entretenus'].concat(coutsVisibles()?['Cout'+libCout()+' (FCFA)','Part du cout (%)']:[]).concat(['Km parcourus (estimation)']),
+    lignes: marques.sort(function(a,b){ return b.cout-a.cout || b.n-a.n; }).map(function(o){ return [o.m, parcM[o.m] ? Object.keys(parcM[o.m]).length : 0, o.n, o.nv].concat(coutsVisibles()?[Math.round(o.cout), totC?Math.round(o.cout*1000/totC)/10:'']:[]).concat([(pk[o.m]||{}).km ? Math.round(pk[o.m].km) : '']); })};
   return h + boutons('pan_marques','marques') + '</div>';
 }
 
