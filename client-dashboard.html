@@ -76,6 +76,7 @@ td{padding:8px;border-bottom:1px solid #f0ede8}
     </div>
   </div>
   <div style="display:flex;gap:8px;align-items:center">
+    <button class="btn-logout" id="btnVueParc" style="display:none" onclick="basculerVueParc()">&#x1F697; Parc auto</button>
     <button class="btn-logout" id="btnVueHistorique" style="display:none" onclick="basculerVueHistorique()">&#x1F4CB; Historique</button>
     <a href="client-stats.html" class="btn-logout" style="text-decoration:none">&#128202; Statistiques</a>
     <button class="btn-logout" onclick="deconnexion()">Deconnexion</button>
@@ -446,6 +447,17 @@ function renderDashboard(){
     return;
   }
 
+  // 02/12/2026 : onglet « Parc auto » (ses propres indicateurs, sans les tuiles de l'accueil)
+  majBoutonsVues();
+  if(VUE_PARC){
+    MODE_FORFAIT = mesVehicules.some(function(v){ return v.typeClient==='forfait'; });
+    var contP = document.getElementById('mainContent'); if(contP) contP.classList.add('forfait-large');
+    var bh = document.getElementById('btnVueHistorique'); if(bh) bh.style.display = '';
+    DEV_TABLES = {};
+    html += renderParc(vehiculesFiltres);
+    document.getElementById('mainContent').innerHTML = html;
+    return;
+  }
   // KPI global (commun devis/forfait) : controle technique a echeance ce
   // mois OU deja en retard — affiche une seule fois, au-dessus des deux
   // blocs, puisqu'il concerne l'ensemble de la flotte du client.
@@ -462,6 +474,7 @@ function renderDashboard(){
   MODE_FORFAIT = mesVehicules.some(function(v){ return v.typeClient==='forfait'; });
   var cont = document.getElementById('mainContent'); cont = cont && cont.closest('.container'); if(cont) cont.classList.toggle('forfait-large', MODE_FORFAIT);
   var btnH = document.getElementById('btnVueHistorique'); if(btnH) btnH.style.display = '';
+  majBoutonsVues();
   if(MODE_FORFAIT){
     html += renderTableauxClientForfait(vehiculesFiltres);
     document.getElementById('mainContent').innerHTML = html;
@@ -1995,10 +2008,174 @@ function htmlIndicateursFlotte(passages, groupes, cat){
   h += htmlBlocCouts(passages);   // 02/12/2026 : couts de la periode choisie en haut de la page
   return h;
 }
+
+// ══ ONGLET « PARC AUTO » (02/12/2026, sur le modele Flotte Smart) ═══════════════
+// Tous les vehicules du client : au garage ou disponibles, controle technique, km,
+// couts de la periode ; affichage par vehicule ou par departement.
+var VUE_PARC = (location.hash==='#parc'), PARC_FILTRE = 'tous', PARC_AFF = 'vehicule', PARC_TRI = {}, PARC_DEP_OUVERTS = {};
+function basculerVueParc(){
+  VUE_PARC = !VUE_PARC; if(VUE_PARC) VUE_HISTORIQUE = false;
+  majBoutonsVues(); renderDashboard(); window.scrollTo(0,0);
+}
+function majBoutonsVues(){
+  var b = document.getElementById('btnVueHistorique'); if(b) b.innerHTML = VUE_HISTORIQUE ? '&#x1F3E0; Accueil' : '&#x1F4CB; Historique';
+  var c = document.getElementById('btnVueParc'); if(c){ c.innerHTML = VUE_PARC ? '&#x1F3E0; Accueil' : '&#x1F697; Parc auto'; c.style.display = ''; }
+}
+// segments de kilometrage entre deux releves (passages), repartis uniformement sur leurs jours
+function segmentsKmPortail(passages){
+  var parV = {}, segs = [];
+  passages.forEach(function(p){ var km = parseFloat(p.km); if(p.isDevisCompl || !(km>0) || !p.entree) return; (parV[cleImmatP(p.immat)] = parV[cleImmatP(p.immat)] || []).push({t:p.entree, km:km}); });
+  Object.keys(parV).forEach(function(k){ var der = null;
+    parV[k].sort(function(a,b){ return a.t-b.t; }).forEach(function(x){ if(der && x.km >= der.km && x.t > der.t){ if(x.km > der.km) segs.push({v:k, t0:der.t, t1:x.t, km:x.km-der.km}); der = x; } else if(!der) der = x; }); });
+  return segs;
+}
+function calcParc(passages){
+  var b = bornesPeriode(), b1 = Math.min(b[1], Date.now()), entier = ['mois','trimestre','annee','tout'].indexOf(PERIODE.p)>=0;
+  var mAbo = ABO ? moisAbonnement(b[0], b[1]) : 0, part = partAbonnementVehicule(), vf = {}; vehiculesForfaitVisibles().forEach(function(k){ vf[k] = true; });
+  var groupes = regrouperParImmatriculation(passages), parV = {};
+  groupes.forEach(function(g){ parV[cleImmatP(g.immat)] = {cle:cleImmatP(g.immat), g:g, immat:g.immat, marque:((g.marque||'')+' '+(g.modele||'')).trim(), chauffeur:'', deps:[], ouvert:null,
+    n:0, hf:0, im:[], ret:0, rec:0, km:g.dernierKm||null, age:g.ageAnnees, ct:g.ctEcheance}; });
+  passages.filter(function(p){ return !p.isDevisCompl; }).sort(function(a,b){ return (a.entree||0)-(b.entree||0); }).forEach(function(p){
+    var o = parV[cleImmatP(p.immat)]; if(!o) return;
+    if(p.utilisateurNom) o.chauffeur = p.utilisateurNom + (p.utilisateurTel ? ' — '+p.utilisateurTel : '');
+    if(p.departements && p.departements.length) o.deps = p.departements.slice();
+    var livre = LIV_ST.indexOf(p.status)>=0;
+    if(!livre && DEV_DIFFERES.indexOf(p.status)<0 && !p.isProspect) o.ouvert = p; else if(livre && o.ouvert && (o.ouvert.entree||0) <= (p.entree||0)) o.ouvert = null;
+    if(p.entree && p.entree>=b[0] && p.entree<=b[1]){ o.rec++; if(p.nature==='Retour client') o.ret++; }
+    var l = livre ? (p.livraison || p.factureDeposeeLe || null) : null;
+    if(l && l>=b[0] && l<=b[1]){ o.n++; if(p.typeClient!=='forfait' && !estAssurance(p)) o.hf += montantFamille(p, dcsDuPassage(p, passages)); if(p.entree && l>=p.entree) o.im.push((l-p.entree)/JOUR_MS); }
+  });
+  var kmP = {}; segmentsKmPortail(passages).forEach(function(sg){ var d = Math.max(sg.t0, b[0]), f = Math.min(sg.t1, b1); if(f > d) kmP[sg.v] = (kmP[sg.v]||0) + sg.km*(f-d)/(sg.t1-sg.t0); });
+  return Object.keys(parV).map(function(k){ var o = parV[k];
+    o.forfait = !!vf[k]; o.abo = (ABO && vf[k]) ? part*mAbo : 0; o.cout = o.hf + o.abo; o.forfaitSeul = o.forfait && !o.hf && !o.abo;
+    o.immob = o.im.length ? o.im.reduce(function(s,x){ return s+x; },0)/o.im.length : null; o.kmP = kmP[k] ? Math.round(kmP[k]) : 0;
+    o.ctEtat = statutEcheanceCt(o.ct); o.auGarage = !!o.ouvert; return o; });
+}
+function parcCoutsVisibles(passages){ return !MODE_FORFAIT || !!ABO || passages.some(function(p){ return p.typeClient!=='forfait' && !estAssurance(p); }); }
+function htmlCtParc(o){
+  if(!o.ct) return '<span style="color:#bbb">—</span>';
+  var t = new Date(o.ct).toLocaleDateString('fr-FR');
+  if(o.ctEtat==='retard') return '<span class="badge" style="background:#F8DADA;color:#A32D2D;font-size:10.5px">'+t+' — en retard</span>';
+  if(o.ctEtat==='ce_mois') return '<span class="badge" style="background:#FAEEDA;color:#854F0B;font-size:10.5px">'+t+' — ce mois</span>';
+  return '<span style="font-size:12px">'+t+'</span>';
+}
+function htmlSituationParc(o){ return o.auGarage ? badgeStatutPassage(o.ouvert, 'b-blue') : '<span class="badge" style="background:#DCEBC9;color:#3B6D11;font-size:10.5px">Disponible</span>'; }
+function htmlCoutParc(o){ return o.forfaitSeul ? '<span style="color:#534AB7;font-size:11px">Forfait</span>' : (o.cout ? '<strong>'+fmtF(o.cout)+'</strong>'+(o.abo?'<div style="font-size:10px;color:#999">dont abonnement '+fmtF(o.abo)+'</div>':'') : '<span style="color:#bbb">—</span>'); }
+function trierParc(cleT, col){ var t = PARC_TRI[cleT]; PARC_TRI[cleT] = (t && t.col===col) ? {col:col, dir:-t.dir} : {col:col, dir: ['immat','dep','chauffeur','nom'].indexOf(col)>=0 ? 1 : -1}; renderDashboard(); }
+function thParc(cleT, col, lib, al, defaut){ var t = PARC_TRI[cleT] || defaut || {}, on = t.col===col;
+  return '<th style="cursor:pointer;white-space:nowrap'+(al?';text-align:'+al:'')+'" onclick="trierParc(\''+cleT+'\',\''+col+'\')">'+lib+' <span style="font-size:9px;'+(on?'':'opacity:.4')+'">'+(on?(t.dir<0?'&#x25BC;':'&#x25B2;'):'&#x21C5;')+'</span></th>'; }
+function comparerParc(x, y, dir){ if(x===y) return 0; if(x===null||x===undefined||x==='') return 1; if(y===null||y===undefined||y==='') return -1;
+  if(typeof x==='string' || typeof y==='string') return String(x).localeCompare(String(y),'fr',{sensitivity:'base', numeric:true})*dir; return (x<y?-1:1)*dir; }
+function renderParc(passages){
+  var tous = calcParc(passages), cv = parcCoutsVisibles(passages), lib = MODE_FORFAIT && !ABO ? ' hors forfait' : '';
+  var nbG = tous.filter(function(o){ return o.auGarage; }).length, nbCt = tous.filter(function(o){ return o.ctEtat==='retard' || o.ctEtat==='ce_mois'; }).length;
+  var nbRetard = tous.filter(function(o){ return o.ctEtat==='retard'; }).length;
+  var ages = tous.map(function(o){ return o.age; }).filter(function(x){ return x!==null && x!==undefined; }), kms = tous.map(function(o){ return o.km; }).filter(function(x){ return x>0; });
+  var avecDeps = !compteClient.departement && tous.some(function(o){ return o.deps.length; });
+  if(!avecDeps) PARC_AFF = 'vehicule';
+  var sous = function(t){ return '<div style="font-size:10px;color:#999;margin-top:3px">'+t+'</div>'; };
+  var h = '<div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0 12px"><div style="font-size:18px;font-weight:700">&#x1F697; Parc automobile</div>'
+    + '<button class="btn-filter" onclick="basculerVueParc()">&#x2190; Retour a l\'accueil</button></div>';
+  h += '<div class="kgrid k3">'
+    + '<div class="kpi" style="cursor:pointer" onclick="PARC_FILTRE=\'tous\';renderDashboard()"><div class="kpi-lbl">Vehicules</div><div class="kpi-val">'+tous.length+'</div>'+sous('voir tous')+'</div>'
+    + '<div class="kpi" style="cursor:pointer" onclick="PARC_FILTRE=\'garage\';renderDashboard()"><div class="kpi-lbl">Au garage</div><div class="kpi-val" style="color:#854F0B">'+nbG+' <span style="font-size:14px;opacity:.75">('+(tous.length?Math.round(nbG*100/tous.length):0)+' %)</span></div>'+sous('taux d\'immobilisation aujourd\'hui')+'</div>'
+    + '<div class="kpi" style="cursor:pointer" onclick="PARC_FILTRE=\'libre\';renderDashboard()"><div class="kpi-lbl">Disponibles</div><div class="kpi-val" style="color:#3B6D11">'+(tous.length-nbG)+' <span style="font-size:14px;opacity:.75">('+(tous.length?Math.round((tous.length-nbG)*100/tous.length):0)+' %)</span></div>'+sous('hors garage')+'</div>'
+    + '<div class="kpi" style="cursor:pointer'+(nbCt?';border-color:#E8A44A;background:#FFF8E8':'')+'" onclick="PARC_FILTRE=\'ct\';renderDashboard()"><div class="kpi-lbl">Controle technique &#x203A;</div><div class="kpi-val" style="color:'+(nbRetard?'#A32D2D':'#3B6D11')+'">'+nbRetard+' en retard</div>'+sous((nbCt-nbRetard)+' a faire ce mois')+'</div>'
+    + '<div class="kpi"><div class="kpi-lbl">Age moyen</div><div class="kpi-val">'+(ages.length ? (ages.reduce(function(s,x){ return s+x; },0)/ages.length).toFixed(1).replace('.',',')+' ans' : '—')+'</div>'+sous(ages.length ? 'sur '+ages.length+' vehicule'+(ages.length>1?'s':'') : 'annee non renseignee')+'</div>'
+    + '<div class="kpi"><div class="kpi-lbl">Kilometrage moyen</div><div class="kpi-val">'+(kms.length ? fmtF(kms.reduce(function(s,x){ return s+x; },0)/kms.length)+' km' : '—')+'</div>'+sous('dernier releve au garage')+'</div></div>';
+  var lignes = tous.filter(function(o){
+    if(PARC_FILTRE==='garage' && !o.auGarage) return false;
+    if(PARC_FILTRE==='libre' && o.auGarage) return false;
+    if(PARC_FILTRE==='ct' && o.ctEtat!=='retard' && o.ctEtat!=='ce_mois') return false;
+    return true; });
+  var chip = function(f, l){ return '<button class="btn-filter'+(PARC_FILTRE===f?' active':'')+'" style="padding:6px 11px" onclick="PARC_FILTRE=\''+f+'\';renderDashboard()">'+l+'</button>'; };
+  var vb = function(a, l){ return '<button class="btn-filter'+(PARC_AFF===a?' active':'')+'" style="padding:6px 11px" onclick="PARC_AFF=\''+a+'\';renderDashboard()">'+l+'</button>'; };
+  h += '<div style="background:#fff;border:1px solid #e8e6e1;border-radius:12px;padding:14px 16px;margin:10px 0">';
+  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'
+    + chip('tous','Tous ('+tous.length+')') + chip('garage','Au garage ('+nbG+')') + chip('libre','Disponibles ('+(tous.length-nbG)+')') + chip('ct','CT a faire ('+nbCt+')')
+    + (avecDeps ? '<span style="margin-left:10px;font-size:11px;color:#999">Affichage :</span>'+vb('vehicule','&#x1F697; Par vehicule')+vb('departement','&#x1F3E2; Par departement') : '')
+    + '<span style="margin-left:auto;display:flex;gap:6px"><button class="btn-filter" style="padding:6px 11px" onclick="exporterTableauDevis(\'parc\',\'print\')">&#x1F5A8; Imprimer / PDF</button><button class="btn-filter" style="padding:6px 11px" onclick="exporterTableauDevis(\'parc\',\'excel\')">&#x1F4CA; Excel</button><button class="btn-filter" style="padding:6px 11px" onclick="exporterTableauDevis(\'parc\',\'word\')">&#x1F4DD; Word</button></span></div>';
+  h += '<div style="font-size:11px;color:#999;margin-bottom:8px">Situation et controle technique : aujourd\'hui. Interventions, couts et km parcourus : '+libellePeriode()+' (periode choisie en haut de la page).</div>';
+  h += (PARC_AFF==='departement' ? tableParcDepartements(lignes, cv, lib) : tableParcVehicules(lignes, cv, lib));
+  return h + '</div>';
+}
+function tableParcVehicules(lignes, cv, lib){
+  var t = PARC_TRI.v;
+  var val = {immat:function(o){ return o.immat; }, dep:function(o){ return o.deps.join(', '); }, chauffeur:function(o){ return o.chauffeur; }, km:function(o){ return o.km; }, ct:function(o){ return o.ct || null; },
+    situ:function(o){ return o.auGarage ? ORDRE_STATUTS.indexOf(o.ouvert.status) : -1; }, n:function(o){ return o.n; }, cout:function(o){ return o.forfaitSeul ? -1 : o.cout; }};
+  if(t) lignes.sort(function(a,b){ return comparerParc(val[t.col](a), val[t.col](b), t.dir) || String(a.immat).localeCompare(String(b.immat)); });
+  else lignes.sort(function(a,b){ if(PARC_FILTRE==='ct') return String(a.ct).localeCompare(String(b.ct)); return (b.auGarage?1:0)-(a.auGarage?1:0) || String(a.immat).localeCompare(String(b.immat)); });
+  var total = lignes.reduce(function(s,o){ return s+o.cout; },0), avecDeps = lignes.some(function(o){ return o.deps.length; });
+  DEV_TABLES.parc = {titre:'Parc automobile — '+libellePeriode(), colonnes:['Immatriculation','Vehicule','Departement','Chauffeur','Km','Km parcourus (periode)','Controle technique','Situation','Interventions livrees (periode)'].concat(cv?['Cout'+lib+' (FCFA)']:[]),
+    lignes: lignes.map(function(o){ return [o.immat, o.marque, o.deps.join(', '), o.chauffeur, o.km||'', o.kmP||'', o.ct ? new Date(o.ct).toLocaleDateString('fr-FR') : '', o.auGarage ? labelPassage(o.ouvert) : 'Disponible', o.n].concat(cv?[o.forfaitSeul?'Forfait':Math.round(o.cout)]:[]); }),
+    totalLibelle: lignes.length+' vehicule'+(lignes.length>1?'s':'')+(cv && total ? ' — total '+fmtF(total)+' FCFA' : ''), colTotal: cv ? 9 : -1, total: total, documents: [], immats: lignes.map(function(o){ return o.immat; }), bons: []};
+  var th = function(c, l, a){ return thParc('v', c, l, a); };
+  var h = '<div style="overflow-x:auto"><table class="tab-dev"><thead><tr>'+th('immat','Vehicule')+(avecDeps?th('dep','Departement'):'')+th('chauffeur','Chauffeur')+th('km','Km','right')+th('ct','Controle technique')+th('situ','Situation')
+    + th('n','Interv.','center')+(cv?th('cout','Cout'+lib,'right'):'')+'<th></th></tr></thead><tbody>';
+  if(!lignes.length) h += '<tr><td colspan="9" class="empty">Aucun vehicule ne correspond.</td></tr>';
+  lignes.forEach(function(o){
+    var im = String(o.immat||'').replace(/'/g,"\\'");
+    h += '<tr><td style="min-width:150px"><strong>'+escapeHtml(o.immat)+'</strong> <span style="color:#888;font-size:12px">'+escapeHtml(o.marque)+(o.age!==null&&o.age!==undefined?' &middot; '+o.age.toFixed(1).replace('.',',')+' ans':'')+'</span></td>'
+      + (avecDeps ? '<td style="font-size:12px">'+escapeHtml(o.deps.join(', ')||'—')+'</td>' : '')
+      + '<td style="font-size:12px">'+escapeHtml(o.chauffeur||'—')+'</td>'
+      + '<td style="text-align:right;white-space:nowrap">'+(o.km?fmtF(o.km):'—')+(o.kmP?'<div style="font-size:10px;color:#999">+'+fmtF(o.kmP)+' km</div>':'')+'</td>'
+      + '<td>'+htmlCtParc(o)+'</td><td>'+htmlSituationParc(o)+'</td><td style="text-align:center">'+o.n+'</td>'
+      + (cv ? '<td style="text-align:right;white-space:nowrap">'+htmlCoutParc(o)+'</td>' : '')
+      + '<td style="white-space:nowrap;text-align:right"><button class="btn-detail" onclick="ouvrirHistoriqueVehicule(\''+im+'\')">&#x1F4CB; Historique</button> <button class="btn-detail" onclick="rapportVehicule(\''+im.toUpperCase()+'\')">&#x1F4CA; Rapport</button></td></tr>';
+  });
+  if(lignes.length && cv) h += '<tr><td colspan="'+(avecDeps?7:6)+'" style="text-align:right;font-weight:700">Total ('+lignes.length+' vehicule'+(lignes.length>1?'s':'')+')</td><td style="text-align:right;font-weight:800;white-space:nowrap">'+fmtF(total)+' FCFA</td><td></td></tr>';
+  return h + '</tbody></table></div>';
+}
+function basculerDepParc(el){ var k = el.getAttribute('data-d'); PARC_DEP_OUVERTS[k] = !PARC_DEP_OUVERTS[k]; renderDashboard(); }
+function tableParcDepartements(lignes, cv, lib){
+  var NR = 'Departement non renseigne', g = {};
+  lignes.forEach(function(o){ (o.deps.length ? o.deps : [NR]).forEach(function(d){ (g[d] = g[d] || []).push(o); }); });
+  var dl = Object.keys(g).map(function(nom){
+    var l = g[nom], gar = l.filter(function(o){ return o.auGarage; }).length, ims = [], cout = 0, n = 0, km = [], kp = 0, nkp = 0, ret = 0, rec = 0;
+    l.forEach(function(o){ ims = ims.concat(o.im); cout += o.cout; n += o.n; if(o.km) km.push(o.km); if(o.kmP){ kp += o.kmP; nkp++; } ret += o.ret; rec += o.rec; });
+    var moy = function(t){ return t.length ? t.reduce(function(s,x){ return s+x; },0)/t.length : null; };
+    return {nom:nom, l:l, nv:l.length, garage:gar, dispo:l.length-gar, tauxGar:gar*100/l.length, immob:moy(ims), cout:cout, n:n, coutMoy:cout/l.length, kmMoy:moy(km), kmParc: nkp ? kp/nkp : null, retour: rec ? ret*100/rec : null, ret:ret, rec:rec};
+  });
+  var t = PARC_TRI.d || {col:'nom', dir:1};
+  dl.sort(function(a,b){ if((a.nom===NR)!==(b.nom===NR)) return a.nom===NR ? 1 : -1; return comparerParc(a[t.col], b[t.col], t.dir) || a.nom.localeCompare(b.nom,'fr'); });
+  var tot = dl.reduce(function(s,x){ return s+x.cout; },0);
+  DEV_TABLES.parc = {titre:'Parc automobile par departement — '+libellePeriode(), colonnes:['Departement','Vehicules','Au garage','Taux d\'immobilisation actuel (%)','Disponibles','Interventions livrees','Immobilisation moyenne (j)','Taux de retour (%)'].concat(cv?['Cout'+lib+' (FCFA)','Cout moyen par vehicule (FCFA)']:[]).concat(['Km moyen','Km moyen parcouru (periode)']),
+    lignes: dl.map(function(x){ return [x.nom, x.nv, x.garage, Math.round(x.tauxGar), x.dispo, x.n, x.immob===null?'':Math.round(x.immob*10)/10, x.retour===null?'':Math.round(x.retour)].concat(cv?[Math.round(x.cout), Math.round(x.coutMoy)]:[]).concat([x.kmMoy===null?'':Math.round(x.kmMoy), x.kmParc===null?'':Math.round(x.kmParc)]); }),
+    totalLibelle: dl.length+' departement'+(dl.length>1?'s':'')+(cv && tot ? ' — total '+fmtF(tot)+' FCFA' : ''), colTotal: cv ? 8 : -1, total: tot, documents: [], immats: lignes.map(function(o){ return o.immat; }), bons: []};
+  var th = function(c, l, a){ return thParc('d', c, l, a, {col:'nom', dir:1}); };
+  var nbCol = cv ? 10 : 8;
+  var h = '<div style="overflow-x:auto"><table class="tab-dev"><thead><tr>'+th('nom','Departement')+th('nv','Vehicules','center')+th('tauxGar','Au garage (aujourd\'hui)','center')+th('n','Interv. livrees','center')
+    + th('immob','Immob. moy.','right')+th('retour','Taux de retour','right')+(cv ? th('cout','Cout'+lib,'right')+th('coutMoy','Cout moyen / vehicule','right') : '')+th('kmMoy','Km moyen','right')+th('kmParc','Km parcourus moy.','right')+'</tr></thead><tbody>';
+  dl.forEach(function(x){
+    var ouvre = !!PARC_DEP_OUVERTS[x.nom];
+    h += '<tr style="cursor:pointer'+(ouvre?';background:#F7F9FC':'')+'" data-d="'+escapeHtml(x.nom)+'" onclick="basculerDepParc(this)" title="Afficher les vehicules du departement"><td style="min-width:160px"><span style="color:#185FA5;display:inline-block;width:14px">'+(ouvre?'&#x25BE;':'&#x25B8;')+'</span><strong>'+escapeHtml(x.nom)+'</strong></td>'
+      + '<td style="text-align:center;font-weight:700">'+x.nv+'</td>'
+      + '<td style="text-align:center;white-space:nowrap"><strong style="color:'+(x.garage?'#854F0B':'#bbb')+';font-size:15px">'+Math.round(x.tauxGar)+' %</strong><div style="font-size:10px;color:#999">'+x.garage+' au garage &middot; '+x.dispo+' disponible'+(x.dispo>1?'s':'')+'</div></td>'
+      + '<td style="text-align:center">'+x.n+'</td><td style="text-align:right">'+(x.immob===null?'—':x.immob.toFixed(1).replace('.',',')+' j')+'</td>'
+      + '<td style="text-align:right;white-space:nowrap">'+(x.retour===null ? '—' : '<strong style="color:'+(x.ret?'#A32D2D':'#3B6D11')+'">'+Math.round(x.retour)+' %</strong> <span style="font-size:10px;color:#999">('+x.ret+'/'+x.rec+')</span>')+'</td>'
+      + (cv ? '<td style="text-align:right;font-weight:700;white-space:nowrap">'+fmtF(x.cout)+'</td><td style="text-align:right;white-space:nowrap">'+fmtF(x.coutMoy)+'</td>' : '')
+      + '<td style="text-align:right;white-space:nowrap">'+(x.kmMoy===null?'—':fmtF(x.kmMoy)+' km')+'</td><td style="text-align:right;white-space:nowrap">'+(x.kmParc===null?'—':fmtF(x.kmParc)+' km')+'</td></tr>';
+    if(ouvre){
+      var l = x.l.slice().sort(function(a,b){ return (b.auGarage?1:0)-(a.auGarage?1:0) || String(a.immat).localeCompare(String(b.immat)); });
+      h += '<tr><td colspan="'+nbCol+'" style="padding:4px 10px 12px 28px;background:#F7F9FC"><table style="background:#fff;border:1px solid #e8e6e1;border-radius:8px"><thead><tr><th>Vehicule</th><th>Chauffeur</th><th style="text-align:right">Km</th><th>Controle technique</th><th>Situation</th><th style="text-align:center">Interv.</th>'+(cv?'<th style="text-align:right">Cout</th>':'')+'<th></th></tr></thead><tbody>'
+        + l.map(function(o){ var im = String(o.immat||'').replace(/'/g,"\\'");
+          return '<tr><td><strong>'+escapeHtml(o.immat)+'</strong> <span style="color:#888;font-size:12px">'+escapeHtml(o.marque)+'</span></td><td style="font-size:12px">'+escapeHtml(o.chauffeur||'—')+'</td>'
+            + '<td style="text-align:right">'+(o.km?fmtF(o.km):'—')+'</td><td>'+htmlCtParc(o)+'</td><td>'+htmlSituationParc(o)+'</td><td style="text-align:center">'+o.n+'</td>'
+            + (cv ? '<td style="text-align:right;white-space:nowrap">'+htmlCoutParc(o)+'</td>' : '')
+            + '<td style="text-align:right"><button class="btn-detail" onclick="event.stopPropagation();ouvrirHistoriqueVehicule(\''+im+'\')">&#x1F4CB;</button></td></tr>'; }).join('')
+        + '</tbody></table></td></tr>';
+    }
+  });
+  var tg = dl.reduce(function(s,x){ return s+x.garage; },0), tv = lignes.length;
+  h += '<tr><td><strong>Total</strong></td><td style="text-align:center;font-weight:700">'+tv+'</td><td style="text-align:center"><strong>'+(tv?Math.round(lignes.filter(function(o){ return o.auGarage; }).length*100/tv):0)+' %</strong></td><td style="text-align:center;font-weight:700">'+lignes.reduce(function(s,o){ return s+o.n; },0)+'</td><td></td><td></td>'
+    + (cv ? '<td style="text-align:right;font-weight:800;white-space:nowrap">'+fmtF(lignes.reduce(function(s,o){ return s+o.cout; },0))+' FCFA</td><td></td>' : '') + '<td></td><td></td></tr>';
+  return h + '</tbody></table></div><div style="font-size:11px;color:#999;margin-top:6px">Le departement d\'un vehicule est celui de son dernier passage. Un vehicule rattache a plusieurs departements compte dans chacun. Cliquez sur un departement pour voir ses vehicules.</div>';
+}
+
 var VUE_HISTORIQUE = false;
 function basculerVueHistorique(){
-  VUE_HISTORIQUE = !VUE_HISTORIQUE;
-  var b = document.getElementById('btnVueHistorique'); if(b) b.innerHTML = VUE_HISTORIQUE ? '&#x1F3E0; Accueil' : '&#x1F4CB; Historique';
+  VUE_HISTORIQUE = !VUE_HISTORIQUE; if(VUE_HISTORIQUE) VUE_PARC = false;
+  majBoutonsVues();
   renderDashboard(); window.scrollTo(0,0);
 }
 function renderTableauxClientDevis(passages){
