@@ -52,7 +52,7 @@ table.nu td{border:none;padding:4px 6px;vertical-align:middle}
     <div class="logo-icon">G</div>
     <div><div class="client-name" id="topClientName">—</div><div class="client-sub" id="topClientSub">—</div></div>
   </div>
-  <a class="btn-top" href="client-dashboard.html">&larr; Retour au tableau de bord</a>
+  <div style="display:flex;gap:8px"><a class="btn-top" href="client-dashboard.html#parc">&#x1F697; Parc auto</a><a class="btn-top" href="client-dashboard.html">&larr; Retour au tableau de bord</a></div>
 </div>
 <div class="container" id="mainContent"><div class="loading">Chargement...</div></div>
 <div class="overlay" id="apercuOverlay" onclick="if(event.target===this)fermerApercu()">
@@ -470,22 +470,29 @@ function analysesMarques(){
 
 // ── 4. tableau par vehicule (periode choisie)
 function trierV(col){ TRI = (TRI.col===col) ? {col:col, dir:-TRI.dir} : {col:col, dir:(col==='immat'||col==='marque'||col==='chauffeur')?1:-1}; renderPage(); }
-function tableauVehicules(){
-  var b = bornes(), b1 = Math.min(b[1], Date.now()), q = RECH.trim().toLowerCase(), mAbo = ABO ? moisAbo(b[0], b[1], periodeEntiere()) : 0, part = partVeh(), vf = vehForfait();
+// Indicateurs de chaque vehicule sur la periode (servent au tableau par vehicule et a l'analyse par departement)
+function calcVehicules(){
+  var b = bornes(), b1 = Math.min(b[1], Date.now()), mAbo = ABO ? moisAbo(b[0], b[1], periodeEntiere()) : 0, part = partVeh(), vf = vehForfait();
   var parV = {};
   principaux().slice().sort(function(a,b){ return (a.entree||0)-(b.entree||0); }).forEach(function(p){
     var k = cle(p.immat); if(!k) return;
     var o = parV[k] || (parV[k] = {cle:k, immat:p.immat, marque:'', chauffeur:'', age:null, km:null, n:0, nPay:0, hf:0, im:[], ret:0, forfait:false, nRecus:0});
     var mm = ((p.marque||'')+' '+(p.modele||'')).trim(); if(mm.length >= o.marque.length) o.marque = mm; if(p.utilisateurNom) o.chauffeur = p.utilisateurNom;
     var a = age(p); if(a!==null) o.age = a; var km = parseFloat(p.km); if(km>0) o.km = km; if(estForfaitP(p)) o.forfait = true;
+    if(p.departements && p.departements.length) o.deps = p.departements.slice();   // departement(s) du passage le plus recent
+    if(!estLivre(p) && ['devis_differe','veille'].indexOf(p.status)<0 && !p.isProspect) o.auGarage = true; else if(estLivre(p)) o.auGarage = false;
     if(p.entree && p.entree>=b[0] && p.entree<=b[1]){ o.nRecus++; if(p.nature==='Retour client') o.ret++; }
     var l = dateLiv(p); if(l && l>=b[0] && l<=b[1]){ o.n++; var c = coutPassage(p); if(c>0){ o.hf += c; o.nPay++; } var j = immob(p); if(j!==null) o.im.push(j); }
   });
   var kmP = {}; segmentsKm().forEach(function(sg){ var k = kmDansPlage(sg, b[0], b1); if(k>0) kmP[sg.v] = (kmP[sg.v]||0)+k; });
   var vl = Object.keys(parV).map(function(k){ var o = parV[k];
     o.abo = (ABO && vf[k]) ? part*mAbo : 0; o.cout = o.hf + o.abo; o.immob = moyenne(o.im); o.kmP = kmP[k] ? Math.round(kmP[k]) : null;
-    o.ckm = (o.cout && o.kmP && coutKmVisible()) ? o.cout/o.kmP : null; o.forfaitSeul = o.forfait && !o.hf && !o.abo; return o; })
-    .filter(function(o){ return o.n || o.nRecus || o.abo || PERIODE.p==='tout'; });
+    o.ckm = (o.cout && o.kmP && coutKmVisible()) ? o.cout/o.kmP : null; o.forfaitSeul = o.forfait && !o.hf && !o.abo; return o; });
+  return {liste: vl, part: part};
+}
+function tableauVehicules(){
+  var q = RECH.trim().toLowerCase(), cv0 = calcVehicules(), part = cv0.part;
+  var vl = cv0.liste.filter(function(o){ return o.n || o.nRecus || o.abo || PERIODE.p==='tout'; });
   var total = vl.length;
   if(q) vl = vl.filter(function(o){ return [o.immat, o.cle, o.marque, o.chauffeur].join(' ').toLowerCase().indexOf(q) >= 0; });
   vl.sort(function(a,b){ var x = a[TRI.col], y = b[TRI.col]; if(typeof x==='string' || typeof y==='string') return String(x||'').localeCompare(String(y||''),'fr') * TRI.dir;
@@ -510,6 +517,62 @@ function tableauVehicules(){
   });
   h += '</tbody></table></div><div class="muted" style="margin-top:6px">Interventions, immobilisation, retours et couts : periode choisie. Km parcourus : estimation a partir des releves.'+(ABO?' Le cout d\'un vehicule au forfait comprend sa part d\'abonnement ('+fmtF(part)+' FCFA par mois).':'')+'</div>';
   return h + boutons('pan_veh','vehicules') + '</div>';
+}
+
+// ── 5. analyse par departement (B2, 02/12/2026) : regroupement des vehicules par departement du client
+var DEP_OUVERTS = {}, TRI_DEP = {col:'nom', dir:1};
+function trierDep(col){ TRI_DEP = (TRI_DEP.col===col) ? {col:col, dir:-TRI_DEP.dir} : {col:col, dir: col==='nom' ? 1 : -1}; renderPage(); }
+function basculerDep(el){ var k = el.getAttribute('data-d'); DEP_OUVERTS[k] = !DEP_OUVERTS[k]; renderPage(); }
+function analyseDepartements(){
+  if(compteClient.departement) return '';   // compte limite a un seul departement : sans objet
+  var vl = calcVehicules().liste;
+  if(!vl.some(function(o){ return o.deps && o.deps.length; })) return '';
+  var g = {};
+  vl.forEach(function(o){ (o.deps && o.deps.length ? o.deps : ['Departement non renseigne']).forEach(function(d){ (g[d] = g[d] || []).push(o); }); });
+  var cv = coutsVisibles();
+  var dl = Object.keys(g).map(function(nom){
+    var l = g[nom], gar = l.filter(function(o){ return o.auGarage; }).length, ims = [], cout = 0, n = 0, km = [], kp = 0, nkp = 0, ret = 0, rec = 0;
+    l.forEach(function(o){ ims = ims.concat(o.im); cout += o.cout; n += o.n; if(o.km) km.push(o.km); if(o.kmP){ kp += o.kmP; nkp++; } ret += o.ret; rec += o.nRecus; });
+    return {nom:nom, l:l, nv:l.length, garage:gar, dispo:l.length-gar, tauxGar: gar*100/l.length, immob: moyenne(ims), cout:cout, n:n, coutMoy: cout/l.length,
+      kmMoy: moyenne(km), kmParc: nkp ? kp/nkp : null, retour: rec ? ret*100/rec : null, ret:ret, rec:rec};
+  });
+  var NR = 'Departement non renseigne';
+  dl.sort(function(a,b){ if((a.nom===NR)!==(b.nom===NR)) return a.nom===NR ? 1 : -1; var x = a[TRI_DEP.col], y = b[TRI_DEP.col]; if(TRI_DEP.col==='nom') return String(x).localeCompare(String(y),'fr') * TRI_DEP.dir;
+    if(x===y) return a.nom.localeCompare(b.nom,'fr'); if(x===null) return 1; if(y===null) return -1; return (x<y?-1:1)*TRI_DEP.dir; });
+  var tot = dl.reduce(function(s,x){ return s+x.cout; },0);
+  TABLES.deps = {titre:'Analyse par departement — '+libPeriode(), colonnes:['Departement','Vehicules','Au garage','Taux d\'immobilisation actuel (%)','Disponibles','Interventions livrees','Immobilisation moyenne (j)','Taux de retour (%)']
+      .concat(cv?['Cout'+libCout()+' (FCFA)','Cout moyen par vehicule (FCFA)']:[]).concat(['Km moyen','Km moyen parcouru (periode)']),
+    lignes: dl.map(function(x){ return [x.nom, x.nv, x.garage, Math.round(x.tauxGar), x.dispo, x.n, x.immob===null?'':Math.round(x.immob*10)/10, x.retour===null?'':Math.round(x.retour)]
+      .concat(cv?[Math.round(x.cout), Math.round(x.coutMoy)]:[]).concat([x.kmMoy===null?'':Math.round(x.kmMoy), x.kmParc===null?'':Math.round(x.kmParc)]); })};
+  var th = function(col, lib, al){ var on = TRI_DEP.col===col; return '<th class="'+(on?(TRI_DEP.dir<0?'sorted-desc':'sorted-asc'):'')+'"'+(al?' style="text-align:'+al+'"':'')+' onclick="trierDep(\''+col+'\')">'+lib+'</th>'; };
+  var h = '<div class="panneau" id="pan_deps"><h3>Analyse par departement <span class="badge">'+dl.length+'</span><span class="muted" style="font-weight:400">'+libPeriode()+' — cliquez sur un departement pour voir ses vehicules</span></h3>';
+  h += '<div style="overflow-x:auto"><table><thead><tr>'+th('nom','Departement')+th('nv','Vehicules','center')+th('tauxGar','Au garage (aujourd\'hui)','center')+th('n','Interv. livrees','center')
+    + th('immob','Immob. moy.','right')+th('retour','Taux de retour','right')+(cv ? th('cout','Cout'+libCout(),'right')+th('coutMoy','Cout moyen / vehicule','right') : '')+th('kmMoy','Km moyen','right')+th('kmParc','Km parcourus moy.','right')+'</tr></thead><tbody>';
+  var nbCol = cv ? 10 : 8;
+  dl.forEach(function(x){
+    var ouvre = !!DEP_OUVERTS[x.nom];
+    h += '<tr style="cursor:pointer'+(ouvre?';background:#F7F9FC':'')+'" data-d="'+esc(x.nom)+'" onclick="basculerDep(this)"><td style="min-width:160px"><span style="color:#185FA5;display:inline-block;width:14px">'+(ouvre?'&#x25BE;':'&#x25B8;')+'</span><strong>'+esc(x.nom)+'</strong></td>'
+      + '<td style="text-align:center;font-weight:700">'+x.nv+'</td>'
+      + '<td style="text-align:center;white-space:nowrap"><strong style="color:'+(x.garage?'#854F0B':'#bbb')+'">'+Math.round(x.tauxGar)+' %</strong><div class="muted">'+x.garage+' au garage &middot; '+x.dispo+' disponible'+(x.dispo>1?'s':'')+'</div></td>'
+      + '<td style="text-align:center">'+x.n+'</td><td class="num">'+fmtJ(x.immob)+'</td>'
+      + '<td class="num" style="white-space:nowrap">'+(x.retour===null ? '—' : '<strong style="color:'+(x.ret?'#A32D2D':'#3B6D11')+'">'+Math.round(x.retour)+' %</strong> <span class="muted">('+x.ret+'/'+x.rec+')</span>')+'</td>'
+      + (cv ? '<td class="num" style="font-weight:700;white-space:nowrap">'+fmtF(x.cout)+'</td><td class="num" style="white-space:nowrap">'+fmtF(x.coutMoy)+'</td>' : '')
+      + '<td class="num" style="white-space:nowrap">'+(x.kmMoy===null?'—':fmtF(x.kmMoy)+' km')+'</td><td class="num" style="white-space:nowrap">'+(x.kmParc===null?'—':fmtF(x.kmParc)+' km')+'</td></tr>';
+    if(ouvre){
+      var l = x.l.slice().sort(function(a,b){ return (b.auGarage?1:0)-(a.auGarage?1:0) || String(a.immat).localeCompare(String(b.immat)); });
+      h += '<tr><td colspan="'+nbCol+'" style="padding:4px 10px 12px 28px;background:#F7F9FC"><table style="background:#fff;border:1px solid #e8e6e1"><thead><tr><th>Vehicule</th><th>Chauffeur</th><th>Situation</th><th class="num">Interv.</th><th class="num">Km</th><th class="num">Immob. moy.</th>'+(cv?'<th class="num">Cout</th>':'')+'</tr></thead><tbody>'
+        + l.map(function(o){ return '<tr><td><strong>'+esc(o.immat)+'</strong> <span class="muted">'+esc(o.marque)+'</span></td><td>'+esc(o.chauffeur||'—')+'</td>'
+          + '<td>'+(o.auGarage ? '<span class="badge" style="background:#FAEEDA;color:#854F0B">Au garage</span>' : '<span class="badge" style="background:#DCEBC9;color:#3B6D11">Disponible</span>')+'</td>'
+          + '<td class="num">'+o.n+'</td><td class="num">'+(o.km?fmtF(o.km):'—')+'</td><td class="num">'+fmtJ(o.immob)+'</td>'
+          + (cv ? '<td class="num" style="white-space:nowrap">'+(o.forfaitSeul ? '<span class="muted">Forfait</span>' : fmtF(o.cout))+'</td>' : '')+'</tr>'; }).join('')
+        + '</tbody></table></td></tr>';
+    }
+  });
+  var tg = dl.reduce(function(s,x){ return s+x.garage; },0), tv = dl.reduce(function(s,x){ return s+x.nv; },0);
+  h += '<tr><td><strong>Total</strong></td><td style="text-align:center;font-weight:700">'+tv+'</td><td style="text-align:center"><strong>'+(tv?Math.round(tg*100/tv):0)+' %</strong><div class="muted">'+tg+' au garage</div></td><td style="text-align:center;font-weight:700">'+dl.reduce(function(s,x){ return s+x.n; },0)+'</td><td></td><td></td>'
+    + (cv ? '<td class="num" style="font-weight:800;white-space:nowrap">'+fmtF(tot)+' FCFA</td><td></td>' : '') + '<td></td><td></td></tr>';
+  h += '</tbody></table></div><div class="muted" style="margin-top:6px">Au garage : situation d\'aujourd\'hui. Interventions, immobilisation, retours, couts et km parcourus : periode choisie. Le departement d\'un vehicule est celui de son dernier passage ; un vehicule rattache a plusieurs departements compte dans chacun (le total des vehicules peut donc depasser le nombre reel).</div>';
+  return h + boutons('pan_deps','deps') + '</div>';
 }
 
 // ── impression (apercu dans la page) et Excel
