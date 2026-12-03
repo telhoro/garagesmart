@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-02.36';
+var GOS_VERSION = '2026-12-03.37';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -4469,20 +4469,27 @@ function histComparer(a, b){
 // HISTORIQUE PAR ENTREPRISE (06/11/2026) : un bloc par entreprise (ordre alphabetique), puis un bloc
 // « Particuliers ». Chaque bloc a son propre tri : entree la plus recente / immobilisation la plus
 // longue / la plus courte (immobilisation reelle, cf. histDureeImmo).
-var historiqueTriBloc = {};   // cle de bloc -> 'recent' | 'immo_desc' | 'immo_asc'
+var historiqueTriBloc = {};   // cle de bloc -> 'recent' | 'immo_desc' | 'immo_asc' | 'statut' | 'statut_desc'
+// v.37 (03/12/2026) : deux boutons de regroupement a la place de l'option « Regrouper par entreprise (A -> Z) »
+var historiqueGroupe = '';   // '' | 'entreprise' | 'particulier'
+function setHistoriqueGroupe(g){ historiqueGroupe = (historiqueGroupe === g) ? '' : g; if(historiqueTri === 'entite_az') historiqueTri = 'recent'; renderPage(); }
+// rang d'un statut dans le deroulement de l'atelier (ordre de STATUSES)
+function histRangStatut(v){ var i = Object.keys(STATUSES).indexOf(v.status); return i < 0 ? 999 : i; }
 function histCleClient(v){ return String(v.client || '').replace(/\s+/g, ' ').trim().toUpperCase() || '(SANS NOM)'; }
 function setHistTriBlocByEl(btn){ historiqueTriBloc[decodeURIComponent(btn.getAttribute('data-bloc'))] = btn.getAttribute('data-tri'); _refreshHistorique(); }
 var HIST_ST_CLOTURES = ['facture_deposee','dossier_cloture'];   // = groupe « Dossiers clotures » de l'Historique
-function renderHistoriqueParEntreprise(allV){
+function renderHistoriqueParEntreprise(allV, mode){
+  mode = mode || 'entreprise';
   // Les dossiers clotures ne sont pas pris en compte dans cette vue (demande du 06/11/2026)
   var nbClotures = allV.filter(function(v){ return HIST_ST_CLOTURES.indexOf(v.status) >= 0; }).length;
   allV = allV.filter(function(v){ return HIST_ST_CLOTURES.indexOf(v.status) < 0; });
   if(!allV.length) return '<div class="card"><div class="empty">Aucun dossier en cours (' + nbClotures + ' dossier(s) cloture(s) non pris en compte)</div></div>';
-  var blocs = {}, particuliers = [];
+  // v.37 : un bloc par client du type choisi (entreprises OU particuliers), par ordre alphabetique
+  var veutEnt = mode !== 'particulier', blocs = {}, nbAutres = 0;
   allV.forEach(function(v){
-    if(histEntite(v) !== 'Entreprise'){ particuliers.push(v); return; }
+    if((histEntite(v) === 'Entreprise') !== veutEnt){ nbAutres++; return; }
     var k = histCleClient(v);
-    if(!blocs[k]) blocs[k] = {cle: k, noms: {}, vehicules: []};
+    if(!blocs[k]) blocs[k] = {cle: k, noms: {}, vehicules: [], particuliers: !veutEnt};
     blocs[k].vehicules.push(v);
     var n = String(v.client || '').trim(); blocs[k].noms[n] = (blocs[k].noms[n] || 0) + 1;
   });
@@ -4491,14 +4498,17 @@ function renderHistoriqueParEntreprise(allV){
     b.nom = Object.keys(b.noms).sort(function(x, y){ return b.noms[y] - b.noms[x]; })[0] || k;   // orthographe la plus frequente
     return b;
   }).sort(function(a, b){ return a.nom.localeCompare(b.nom, 'fr', {sensitivity: 'base'}); });
-  if(particuliers.length) liste.push({cle: '__PARTICULIERS__', nom: 'Particuliers', vehicules: particuliers, particuliers: true});
-
-  var html = '<div class="xs muted" style="margin-bottom:10px">' + (liste.length - (particuliers.length ? 1 : 0)) + ' entreprise(s)' + (particuliers.length ? ' + ' + particuliers.length + ' vehicule(s) de particuliers' : '') + ' — dossiers clotures non pris en compte' + (nbClotures ? ' (' + nbClotures + ')' : '') + ' — chaque bloc peut etre trie par delai d\'immobilisation.</div>';
+  if(!liste.length) return '<div class="card"><div class="empty">Aucun dossier en cours pour les ' + (veutEnt ? 'entreprises' : 'particuliers') + '.</div></div>';
+  var nbV = liste.reduce(function(t, b){ return t + b.vehicules.length; }, 0);
+  var html = '<div class="xs muted" style="margin-bottom:10px">' + liste.length + ' ' + (veutEnt ? 'entreprise(s)' : 'particulier(s)') + ' — ' + nbV + ' vehicule(s), par ordre alphabetique — dossiers clotures non pris en compte' + (nbClotures ? ' (' + nbClotures + ')' : '') + ' — chaque bloc peut etre trie par entree, delai d\'immobilisation ou statut.</div>';
   liste.forEach(function(b){
     var tri = historiqueTriBloc[b.cle] || 'recent';
     var vs = b.vehicules.slice().sort(function(x, y){
       if(tri === 'immo_desc') return histDureeImmo(y) - histDureeImmo(x);
       if(tri === 'immo_asc')  return histDureeImmo(x) - histDureeImmo(y);
+      if(tri === 'statut' || tri === 'statut_desc'){   // ordre alphabetique du libelle du statut (A -> Z, ou Z -> A)
+        var lx = (STATUSES[x.status] || {l: x.status || ''}).l, ly = (STATUSES[y.status] || {l: y.status || ''}).l;
+        var r = String(lx).localeCompare(String(ly), 'fr', {sensitivity: 'base'}) * (tri === 'statut' ? 1 : -1); if(r) return r; }
       if(b.particuliers){ var c = String(x.client || '').localeCompare(String(y.client || ''), 'fr', {sensitivity: 'base'}); if(c) return c; }
       return (y.entree || 0) - (x.entree || 0);
     });
@@ -4511,7 +4521,8 @@ function renderHistoriqueParEntreprise(allV){
     html += '<div class="card-head" style="background:' + (b.particuliers ? '#F5F4F1;color:#5a5956' : '#EBF3FB;color:#185FA5') + ';flex-wrap:wrap;gap:8px">';
     html += '<span>' + (b.particuliers ? '&#x1F464; ' : '&#x1F3E2; ') + String(b.nom).replace(/</g, '&lt;') + ' <span class="badge" style="background:' + (b.particuliers ? '#888' : '#185FA5') + ';color:#fff">' + vs.length + '</span>'
           + ' <span class="xs" style="font-weight:400;color:#666">' + auGarage + ' au garage' + (durees.length ? ' · immobilisation moyenne ' + histFmtDuree(moy) : '') + '</span></span>';
-    html += '<span class="flex gap6" style="align-items:center"><span class="xs muted" style="font-weight:400">Trier :</span>' + bouton('recent', 'Entree recente') + bouton('immo_desc', 'Immobilisation la plus longue') + bouton('immo_asc', 'la plus courte') + '</span>';
+    html += '<span class="flex gap6" style="align-items:center"><span class="xs muted" style="font-weight:400">Trier :</span>' + bouton('recent', 'Entree recente') + bouton('immo_desc', 'Immobilisation la plus longue') + bouton('immo_asc', 'la plus courte')
+          + '<button class="btn btn-sm' + (tri === 'statut' || tri === 'statut_desc' ? ' btn-primary' : '') + '" style="font-size:11px" data-bloc="' + cleAttr + '" data-tri="' + (tri === 'statut' ? 'statut_desc' : 'statut') + '" onclick="setHistTriBlocByEl(this)" title="Classer par statut, par ordre alphabetique (cliquer a nouveau pour inverser)">Statut ' + (tri === 'statut_desc' ? 'Z &rarr; A' : 'A &rarr; Z') + '</button></span>';
     html += '</div>';
     html += '<div class="tw"><table><thead><tr>';
     html += '<th>Vehicule</th><th>Client</th><th>Type/Prio</th><th>Statut</th>';
@@ -4627,12 +4638,14 @@ function pageHistorique(){
         + '<option value="recent"'+(historiqueTri==='recent'?' selected':'')+'>Tri : entree la plus recente</option>'
         + '<option value="immo_desc"'+(historiqueTri==='immo_desc'?' selected':'')+'>Tri : immobilisation la plus longue</option>'
         + '<option value="immo_asc"'+(historiqueTri==='immo_asc'?' selected':'')+'>Tri : immobilisation la plus courte</option>'
-        + '<option value="client_az"'+(historiqueTri==='client_az'?' selected':'')+'>Tri : client A &rarr; Z</option>'
-        + '<option value="entite_az"'+(historiqueTri==='entite_az'?' selected':'')+'>Regrouper par entreprise (A &rarr; Z)</option></select>';
+        + '<option value="client_az"'+(historiqueTri==='client_az'?' selected':'')+'>Tri : client A &rarr; Z</option></select>';
+  // v.37 : deux boutons de regroupement (un clic sur le bouton actif revient a l'affichage normal)
+  html += '<button class="btn btn-sm'+(historiqueGroupe==='entreprise'?' btn-primary':'')+'" onclick="setHistoriqueGroupe(\'entreprise\')" title="Un bloc par entreprise, par ordre alphabetique">&#x1F3E2; Regrouper entreprises</button>';
+  html += '<button class="btn btn-sm'+(historiqueGroupe==='particulier'?' btn-primary':'')+'" onclick="setHistoriqueGroupe(\'particulier\')" title="Un bloc par particulier, par ordre alphabetique">&#x1F464; Regrouper particuliers</button>';
   html += '<input type="date" class="inp" id="hist_date_debut" style="width:135px;font-size:11px" value="'+historiqueDateDebut+'" onchange="setHistoriqueDates(this.value,document.getElementById(\'hist_date_fin\').value)" title="Date debut">';
   html += '<span class="xs muted">au</span>';
   html += '<input type="date" class="inp" id="hist_date_fin" style="width:135px;font-size:11px" value="'+historiqueDateFin+'" onchange="setHistoriqueDates(document.getElementById(\'hist_date_debut\').value||historiqueDateDebut,this.value)" title="Date fin">';
-  html += '<button class="btn btn-sm" onclick="historiqueSearch=\'\';historiqueEquipe=\'\';historiqueTechnicien=\'\';historiqueDateDebut=\'\';historiqueDateFin=\'\';historiqueTri=\'recent\';historiqueEntite=\'\';var d=document.getElementById(\'hist_date_debut\');if(d)d.value=\'\';var f=document.getElementById(\'hist_date_fin\');if(f)f.value=\'\';renderPage()">&#x2715; Effacer filtres</button>';
+  html += '<button class="btn btn-sm" onclick="historiqueSearch=\'\';historiqueEquipe=\'\';historiqueTechnicien=\'\';historiqueDateDebut=\'\';historiqueDateFin=\'\';historiqueTri=\'recent\';historiqueEntite=\'\';historiqueGroupe=\'\';var d=document.getElementById(\'hist_date_debut\');if(d)d.value=\'\';var f=document.getElementById(\'hist_date_fin\');if(f)f.value=\'\';renderPage()">&#x2715; Effacer filtres</button>';
   html += '</div>';
 
   html += '<div id="historique_results">'+renderHistoriqueResults()+'</div>';
@@ -4640,6 +4653,17 @@ function pageHistorique(){
   return html;
 }
 
+// v.37 : montant du devis sous le statut — profil Direction UNIQUEMENT. Dossier forfait (chiffre au
+// prix d'achat) : cout des pieces. Pieces mises de cote (differees) non comptees.
+function histMontantDirection(v){
+  if(currentRole !== 'direction') return '';
+  var forfait = chiffrageSurPrixAchat(v);
+  var m = ((v.chiffrage && v.chiffrage.lignes) || []).filter(function(l){ return (l.piece || '').trim() && !l.differe; })
+    .reduce(function(s, l){ return s + (forfait ? (parseFloat(l.prixAchat) || 0) * (parseInt(l.qte) || 1) : montantChiffrageLigne(l)); }, 0);
+  var lib = forfait ? 'Cout pieces (forfait)' : (v.isDevisCompl ? 'Devis compl.' : 'Devis');
+  return '<div class="xs" style="margin-top:4px;white-space:nowrap;'+(m > 0 ? 'color:#185FA5;font-weight:700' : 'color:#aaa')+'">'
+    + lib + ' : ' + (m > 0 ? fmtFCFA(m) : 'non etabli') + '</div>';
+}
 // HISTORIQUE TRI : une ligne du tableau Historique (commune aux groupes par etape et par entreprise)
 function histLigneHtml(v, triImmo){
   var html = '';
@@ -4663,7 +4687,7 @@ function histLigneHtml(v, triImmo){
       html += '<td><div class="fw7">'+v.immat+dcBadge(v)+'</div><div class="xs muted">'+v.marque+' '+v.modele+'</div>'+dernierCommentaireHtml(v)+'</td>';
       html += '<td>'+v.client+'<div class="xs muted">'+v.tel+'</div><div class="xs" style="color:'+(histEntite(v)==='Entreprise'?'#185FA5':'#888')+'">'+histEntite(v)+'</div></td>';
       html += '<td>'+tbadge(v.typeClient)+assuranceBadge(v)+' '+pbadge(v.priorite)+'</td>';
-      html += '<td><span class="badge '+st.c+'">'+st.l+'</span></td>';
+      html += '<td><span class="badge '+st.c+'">'+st.l+'</span>'+histMontantDirection(v)+'</td>';
       html += '<td>'+techHtml+'</td>';
       var _triImmo = triImmo || historiqueTri;
       html += '<td>'+chronoHtml(v)+((_triImmo==='immo_desc'||_triImmo==='immo_asc')&&v.entree?'<div class="xs" style="margin-top:3px;color:#185FA5;font-weight:600">Immobilisation '+(LIV_ST.indexOf(v.status)>=0?'reelle (entree &rarr; sortie)':'en cours')+' : '+histFmtDuree(histDureeImmo(v))+'</div>':'')+'</td>';
@@ -4744,7 +4768,8 @@ function renderHistoriqueResults(){
   if(!allV.length){
     return '<div class="card"><div class="empty">Aucun dossier trouvé</div></div>';
   }
-  if(historiqueTri === 'entite_az') return renderHistoriqueParEntreprise(allV);   // HISTORIQUE PAR ENTREPRISE
+  if(historiqueGroupe) return renderHistoriqueParEntreprise(allV, historiqueGroupe);   // v.37 : regroupement entreprises / particuliers
+  if(historiqueTri === 'entite_az') return renderHistoriqueParEntreprise(allV, 'entreprise');
 
   // Afficher par groupes
   GROUPES.forEach(function(groupe){
