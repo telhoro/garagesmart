@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-03.40';
+var GOS_VERSION = '2026-12-03.41';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -12186,6 +12186,10 @@ function perteAutorisee(vid){
   if(!v || estEnPerte(v) || v.typeClient === 'forfait' || chiffrageSurPrixAchat(v)) return false;
   return montantFactureBrut(v) - (parseFloat(v.montantPaye) || 0) > 0;
 }
+// v.40 : perte REELLE = ce que le garage a sorti (pieces au prix d'achat) moins ce que le client a deja
+// paye. Si le client a paye plus que les pieces, il n'y a pas de perte d'argent (seulement une marge perdue).
+function encaisseDossier(v){ return Math.min(montantFactureBrut(v), parseFloat(v.montantPaye) || 0); }
+function perteReelleDossier(v){ return Math.max(0, depensesDossier(v) - encaisseDossier(v)); }
 function escapeHtmlSimple(t){ return String(t==null?'':t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
 function montantFactureBrut(v){ return ((v.chiffrage && v.chiffrage.lignes) || []).filter(function(cl){ return (cl.piece||'').trim(); }).reduce(function(s, cl){ return s + montantChiffrageLigne(cl); }, 0); }
 var _perteVid = null;
@@ -12204,8 +12208,9 @@ function ouvrirPerteByEl(btn){
     + '<div style="font-size:13px;margin-bottom:10px"><strong>'+escapeHtmlSimple(v.immat)+'</strong> — '+escapeHtmlSimple(payeurDossier(v))+(v.numeroFactureExterne?' — facture '+escapeHtmlSimple(v.numeroFactureExterne):'')+'</div>'
     + '<table style="font-size:13px;margin-bottom:10px"><tbody>'
     + ligne('Montant de la facture', facture) + ligne('Deja encaisse (reste dans le CA)', paye, 'color:#3B6D11')
-    + ligne('<strong>Retire du chiffre d\'affaires</strong> (mois de la facture)', reste, 'font-weight:700;color:#A32D2D')
-    + ligne('Depenses du dossier (pieces) passees en perte', depensesDossier(v), 'font-weight:700;color:#A32D2D') + '</tbody></table>'
+    + ligne('<strong>Retire du chiffre d\'affaires</strong> = facture - encaisse (mois de la facture)', reste, 'font-weight:700;color:#A32D2D')
+    + ligne('Pieces achetees pour ce dossier', depensesDossier(v))
+    + ligne('<strong>Perte reelle</strong> = pieces - encaisse', perteReelleDossier(v), 'font-weight:700;color:#A32D2D') + '</tbody></table>'
     + '<div class="xs muted" style="margin-bottom:8px">La facture sort des creances, des echeances et de l\'exposition. Elle reste visible chez le client sur son portail. Si le client paie finalement : Finances, Historique paiements, tableau « Pertes », bouton « Annuler la perte ».</div>'
     + '<label class="xs" style="font-weight:600">Motif (obligatoire)</label><textarea id="perteMotif" class="inp" rows="2" style="width:100%;margin:4px 0 12px" maxlength="300" placeholder="ex. Client injoignable, entreprise fermee..."></textarea>'
     + '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="document.getElementById(\'modalPerte\').style.display=\'none\'">Annuler</button>'
@@ -15207,7 +15212,7 @@ function calculerKPIsDashboardComplet(bornesActivite, bornesTreso){
       caForfait+=vente; achatForfait+=achat;
     }
     else { caDevis+=vente; achatDevis+=achat; if(estHorsForfait(v)) caHorsForfait+=vente; }
-    if(estEnPerte(v)){ pertesDepenses += achat; pertesCA += montantPerte(v); pertesNb++; }   // v.38 PERTE (mois de la facture)
+    if(estEnPerte(v)){ pertesDepenses += Math.max(0, achat - Math.min(vente + montantPerte(v), parseFloat(v.montantPaye)||0)); pertesCA += montantPerte(v); pertesNb++; }   // v.40 : perte reelle = pieces - encaisse   // v.38 PERTE (mois de la facture)
     // REPARTITION CA
     var catCA = categorieCADossier(v);
     repartitionCA[catCA].ca += vente;
@@ -15455,9 +15460,9 @@ function pageFinancesDashboard(){
     html += '<div class="card" style="padding:12px 16px;margin:-8px 0 20px;background:#FCEBEB;border-color:#EEC4C4">'
          + '<div class="fw7" style="color:#A32D2D;margin-bottom:6px">&#x1F4C9; Pertes sur impayes ('+K.pertesNb+' facture'+(K.pertesNb>1?'s':'')+')</div>'
          + '<div style="display:flex;gap:24px;flex-wrap:wrap;font-size:13px">'
-         + '<div>Depenses passees en perte : <strong style="color:#A32D2D">'+fmtFCFA(K.pertesDepenses)+'</strong></div>'
+         + '<div>Perte reelle (pieces - encaisse) : <strong style="color:#A32D2D">'+fmtFCFA(K.pertesDepenses)+'</strong></div>'
          + '<div>Chiffre d\'affaires retire : <strong style="color:#A32D2D">'+fmtFCFA(K.pertesCA)+'</strong></div></div>'
-         + '<div class="xs muted" style="margin-top:4px">Comptees au mois de la facture. Les depenses restent dans le cout des pieces ; le CA affiche ci-dessus est deja net de ces pertes. Detail et annulation : Finances, Historique paiements, tableau « Pertes ».</div></div>';
+         + '<div class="xs muted" style="margin-top:4px">Comptees au mois de la facture. CA retire = facture - ce que le client a deja paye ; le CA affiche ci-dessus en est deja net. Detail et annulation : Finances, Historique paiements, tableau « Pertes ».</div></div>';
   }
 
   // REPARTITION CA : Entreprise / Particulier / Assurance / TKM + vehicules traites (periode d'activite)
@@ -18512,13 +18517,16 @@ function collecterPertes(){
     var dateFact = c.valideDirLe || c.soumisLe || v.entree || 0;
     var facture = montantFactureBrut(v), paye = parseFloat(v.montantPaye) || 0;
     return {v: v, client: payeurDossier(v) || v.client || 'Client non renseigne', dateFact: dateFact, facture: facture,
-            paye: Math.min(facture, paye), caRetire: montantPerte(v), depenses: depensesDossier(v), perte: v.perte};
+            paye: Math.min(facture, paye), caRetire: montantPerte(v), depenses: depensesDossier(v), perteReelle: perteReelleDossier(v), perte: v.perte};
   }).sort(function(a, b){ return (b.perte.le || 0) - (a.perte.le || 0); });
 }
 function htmlHistoriquePaiementsPertes(){
   var liste = collecterPertes();
   var totCA = liste.reduce(function(s, p){ return s + p.caRetire; }, 0);
   var totDep = liste.reduce(function(s, p){ return s + p.depenses; }, 0);
+  var totPR = liste.reduce(function(s, p){ return s + p.perteReelle; }, 0);
+  var totPaye = liste.reduce(function(s, p){ return s + p.paye; }, 0);
+  var totFact = liste.reduce(function(s, p){ return s + p.facture; }, 0);
   var html = '<div class="card" style="margin-bottom:22px;border-color:#EEC4C4">';
   html += '<div class="card-head" style="background:#FCEBEB;color:#A32D2D;cursor:pointer" onclick="basculerHistPaiePertes()">'
        + (histPaiePertesOuvert ? '&#9662; ' : '&#9656; ') + '&#x1F4C9; Pertes sur impayes'
@@ -18529,13 +18537,14 @@ function htmlHistoriquePaiementsPertes(){
     html += '<div class="empty">Aucune facture passee en perte. Pour declarer une perte : Facturation, bouton « &#x1F4C9; Perte » sur la facture.</div></div>';
     return html;
   }
-  html += '<div class="kgrid k2" style="margin:12px 14px">';
-  html += kpi('Chiffre d\'affaires retire', totCA.toLocaleString('fr-FR', GOS_FMT0) + ' FCFA', 'red');
-  html += kpi('Depenses passees en perte (pieces)', totDep.toLocaleString('fr-FR', GOS_FMT0) + ' FCFA', 'red');
+  html += '<div class="xs muted" style="margin:10px 14px 0">CA retire = facture - ce que le client a deja paye. Perte reelle = pieces achetees - ce que le client a deja paye (0 si ses paiements couvrent les pieces).</div>';
+  html += '<div class="kgrid k2" style="margin:8px 14px 12px">';
+  html += kpi('CA retire (facture - deja encaisse)', totCA.toLocaleString('fr-FR', GOS_FMT0) + ' FCFA', 'red');
+  html += kpi('Perte reelle (pieces - deja encaisse)', totPR.toLocaleString('fr-FR', GOS_FMT0) + ' FCFA', 'red');
   html += '</div>';
   html += '<div class="tw"><table><thead><tr><th>Date de la perte</th><th>Client</th><th>Vehicule</th><th>N&deg; facture</th><th>Mois de la facture</th>'
        + '<th style="text-align:right">Facture</th><th style="text-align:right">Deja encaisse</th><th style="text-align:right">CA retire</th>'
-       + '<th style="text-align:right">Depenses en perte</th><th>Motif</th><th></th></tr></thead><tbody>';
+       + '<th style="text-align:right">Pieces achetees</th><th style="text-align:right">Perte reelle</th><th>Motif</th><th></th></tr></thead><tbody>';
   liste.forEach(function(p){
     var v = p.v;
     html += '<tr>';
@@ -18547,16 +18556,18 @@ function htmlHistoriquePaiementsPertes(){
     html += '<td style="text-align:right;font-family:monospace">' + Math.round(p.facture).toLocaleString('fr-FR', GOS_FMT0) + '</td>';
     html += '<td style="text-align:right;font-family:monospace;color:#3B6D11">' + Math.round(p.paye).toLocaleString('fr-FR', GOS_FMT0) + '</td>';
     html += '<td style="text-align:right;font-family:monospace;font-weight:700;color:#A32D2D">' + Math.round(p.caRetire).toLocaleString('fr-FR', GOS_FMT0) + '</td>';
-    html += '<td style="text-align:right;font-family:monospace;color:#A32D2D">' + Math.round(p.depenses).toLocaleString('fr-FR', GOS_FMT0) + '</td>';
+    html += '<td style="text-align:right;font-family:monospace">' + Math.round(p.depenses).toLocaleString('fr-FR', GOS_FMT0) + '</td>';
+    html += '<td style="text-align:right;font-family:monospace;font-weight:700;color:' + (p.perteReelle > 0 ? '#A32D2D' : '#3B6D11') + '">' + Math.round(p.perteReelle).toLocaleString('fr-FR', GOS_FMT0) + '</td>';
     html += '<td class="xs" style="max-width:220px">' + escapeHtmlSimple(p.perte.motif || '—') + '</td>';
     html += '<td><div class="flex gap6">';
     if(currentRole === 'direction') html += '<button class="btn btn-sm" style="color:#185FA5;border-color:#B5D4F4;white-space:nowrap;font-size:11px" data-vid="' + v.id + '" onclick="annulerPerteByEl(this)" title="Le client a finalement paye, ou la perte etait une erreur : la facture revient en creance">&#x21A9; Annuler la perte</button>';
     html += '<button class="btn btn-sm" style="font-size:11px" data-vid="' + v.id + '" onclick="openDetById(this)" title="Voir la fiche">&#x1F441;</button>';
     html += '</div></td></tr>';
   });
-  html += '<tr style="font-weight:700;background:#faf9f7"><td colspan="7">Total</td>'
+  var n0 = function(x){ return '<td style="text-align:right;font-family:monospace">' + Math.round(x).toLocaleString('fr-FR', GOS_FMT0) + '</td>'; };
+  html += '<tr style="font-weight:700;background:#faf9f7"><td colspan="5">Total</td>' + n0(totFact) + n0(totPaye)
        + '<td style="text-align:right;font-family:monospace;color:#A32D2D">' + Math.round(totCA).toLocaleString('fr-FR', GOS_FMT0) + '</td>'
-       + '<td style="text-align:right;font-family:monospace;color:#A32D2D">' + Math.round(totDep).toLocaleString('fr-FR', GOS_FMT0) + '</td><td colspan="2"></td></tr>';
+       + n0(totDep) + '<td style="text-align:right;font-family:monospace;color:#A32D2D">' + Math.round(totPR).toLocaleString('fr-FR', GOS_FMT0) + '</td><td colspan="2"></td></tr>';
   html += '</tbody></table></div></div>';
   return html;
 }
