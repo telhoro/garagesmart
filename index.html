@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-03.41';
+var GOS_VERSION = '2026-12-03.42';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -6358,6 +6358,12 @@ function uneModaleEstOuverte(){
 
 function renderPage(){
   if(!currentRole) return; // Ne pas rendre si pas connecté
+  // v.41 : vue portail deja affichee pour le meme client et le meme compte -> ne pas recharger le cadre
+  // (chaque synchronisation renverrait sinon le client a l'accueil du portail)
+  if((currentPage==='vue_portail_client' || currentPage==='vue_portail_stats') && _vuePortailClientRef){
+    try{ vpCompteApercu(); var cadre = document.getElementById('vpCadrePortail');
+      if(cadre && cadre.getAttribute('data-client') === _vuePortailClientRef.nom && cadre.getAttribute('data-compte') === String(_vpCompteChoisi)) return; }catch(e){}
+  }
   var p = currentPage;
   var r = currentRole;
   var html = '';
@@ -6407,7 +6413,7 @@ function renderPage(){
   else if(r==='direction' && p==='acces_clients') html=pageAccesClients();
   else if(r==='direction' && p==='import_historique') html=pageImportHistorique();
   else if(r==='direction' && p==='vue_portail_client') html=pageVuePortailClient();
-  else if(r==='direction' && p==='vue_portail_stats') html=pageVuePortailStats();
+  else if(r==='direction' && p==='vue_portail_stats') html=pageVuePortailClient();   // v.41 : le vrai portail contient deja ses Statistiques
   else if(r==='direction') html=pageDashDir();
   else if(r==='testeur') html=pageDashTesteur();
   else html='<div class="empty">Page non trouvee</div>';
@@ -28754,6 +28760,7 @@ function ouvrirVuePortailClient(btn){
   var cnom = btn.getAttribute('data-cnom');
   var ctel = btn.getAttribute('data-ctel');
   _vuePortailClientRef = { nom: cnom, tel: ctel };
+  _vpCompteChoisi = null;   // v.41 : compte par defaut (vue globale du directeur si elle existe)
   vpRechercheTexte=''; vpPeriodeFiltre='tout'; vpPeriodeDebut=null; vpPeriodeFin=null;
   vpTriColonne='immat'; vpTriSens='asc';
   navigate('vue_portail_client');
@@ -28763,7 +28770,60 @@ function ouvrirVuePortailClient(btn){
 // (vehicules en cours en cartes detaillees, tableau "vos vehicules" pour le
 // reste, factures). Distincte de pageVuePortailStats (l'onglet Statistiques),
 // avec un bouton pour naviguer entre les deux — comme le vrai portail.
+// v.41 : NOUVELLE vue portail = le VRAI portail du client (client-dashboard.html / client-stats.html)
+// affiche dans GarageOS en mode apercu. Le portail ne se connecte pas a Firebase : GarageOS lui donne
+// exactement ce que publier() envoie au compte choisi (dossiers, champs, abonnement). Lecture seule :
+// pas de message, pas de deconnexion (sinon la session du poste serait fermee).
+var _vpCompteChoisi = null;   // uid du compte client choisi, ou '' = vue globale sans compte
+function vpComptesDuClient(nom){
+  var k = hfNorm(nom), res = [];
+  if(typeof CLIENT_ACCOUNTS === 'object' && CLIENT_ACCOUNTS){
+    Object.keys(CLIENT_ACCOUNTS).forEach(function(uid){ var c = CLIENT_ACCOUNTS[uid]; if(c && c.clientNom && hfNorm(c.clientNom) === k) res.push({uid: uid, c: c}); });
+  }
+  res.sort(function(a, b){ return (a.c.departement ? 1 : 0) - (b.c.departement ? 1 : 0) || ((b.c.voirCoutForfait === true) - (a.c.voirCoutForfait === true)); });
+  return res;
+}
+function vpCompteApercu(){
+  var ref = _vuePortailClientRef; if(!ref) return null;
+  var liste = vpComptesDuClient(ref.nom);
+  var trouve = liste.find(function(x){ return x.uid === _vpCompteChoisi; });
+  if(_vpCompteChoisi === null && liste.length) trouve = liste[0];
+  if(trouve){ _vpCompteChoisi = trouve.uid; return trouve.c; }
+  _vpCompteChoisi = '';
+  return {clientNom: ref.nom, clientTel: ref.tel || '', departement: null, voirCoutForfait: false, nomContact: null};
+}
+function vpLibelleCompte(c){
+  return (c.nomContact || c.email || 'Compte') + ' — ' + (c.departement ? 'departement ' + c.departement : 'vue globale') + (c.voirCoutForfait === true ? ' — cout du forfait visible' : '');
+}
+// Appelee par le portail affiche dans le cadre (meme site) : donnees du compte choisi
+function gosApercuPortailDonnees(){
+  if(currentRole !== 'direction') return null;
+  var c = vpCompteApercu(); if(!c) return null;
+  var d = GOS_PORTAIL.apercu(c);
+  return {compte: {clientNom: c.clientNom, clientTel: c.clientTel || '', departement: c.departement || null, nomContact: c.nomContact || null, voirCoutForfait: c.voirCoutForfait === true},
+          vehicules: d.vehicules, forfait: d.forfait};
+}
+function gosFermerApercuPortail(){ navigate('clients'); }
+function vpChoisirCompte(sel){ _vpCompteChoisi = sel.value; renderPage(); }
 function pageVuePortailClient(){
+  if(!_vuePortailClientRef) return '<div class="empty">Aucun client selectionne. Retournez sur Clients et vehicules.</div>';
+  var ref = _vuePortailClientRef, liste = vpComptesDuClient(ref.nom);
+  vpCompteApercu();
+  var html = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">';
+  html += '<div><h2 style="font-size:16px;font-weight:700;margin:0">&#x1F4F1; Vue portail — ' + escapeHtmlSimple(ref.nom) + '</h2>'
+       + '<div class="xs muted">Exactement ce que voit le client sur son portail (Accueil, Parc auto, Historique, Statistiques). Apercu en lecture seule.</div></div>';
+  html += '<div class="flex gap6" style="align-items:center">';
+  html += '<span class="xs muted">Voir comme :</span><select class="inp" style="width:auto;max-width:420px" onchange="vpChoisirCompte(this)">';
+  liste.forEach(function(x){ html += '<option value="' + x.uid + '"' + (x.uid === _vpCompteChoisi ? ' selected' : '') + '>' + escapeHtmlSimple(vpLibelleCompte(x.c)) + '</option>'; });
+  html += '<option value=""' + (_vpCompteChoisi === '' ? ' selected' : '') + '>Sans compte — vue globale, sans cout du forfait</option>';
+  html += '</select>';
+  html += '<button class="btn btn-sm" onclick="navigate(\'clients\')">&larr; Retour</button></div></div>';
+  if(!liste.length) html += '<div class="xs" style="margin-bottom:8px;color:#854F0B">Ce client n\'a pas encore de compte portail : apercu d\'une vue globale.</div>';
+  html += '<iframe id="vpCadrePortail" data-client="' + escapeHtmlSimple(ref.nom) + '" data-compte="' + escapeHtmlSimple(String(_vpCompteChoisi)) + '" src="client-dashboard.html?apercu=1&amp;t=' + Date.now() + '" style="width:100%;height:calc(100vh - 170px);min-height:560px;border:1px solid #e3e1dc;border-radius:10px;background:#f5f4f1"></iframe>';
+  return html;
+}
+
+function _ancienneVuePortailClient(){
   if(!_vuePortailClientRef) return '<div class="empty">Aucun client selectionne. Retournez sur Clients et vehicules.</div>';
   var ref = _vuePortailClientRef;
   var vehiculesFiltres = vpGetVehiculesFiltres();
@@ -41456,7 +41516,14 @@ var GOS_PORTAIL = (function(){
   }
   // v.28 : republier tout de suite, meme si rien n'a change depuis la derniere publication
   function forcer(){ derniers = {}; publier(); }
-  return {planifier: planifier, publier: publier, projeter: projeter, forcer: forcer, actif: actif, repartitionAbonnement: repartitionAbonnement};
+  // v.41 VUE PORTAIL : EXACTEMENT les donnees que publier() enverrait a ce compte (memes filtres, memes
+  // champs, meme abonnement), mais rendues a la page d'apercu au lieu d'etre ecrites dans Firebase.
+  function apercu(c){
+    var rep = (c.voirCoutForfait === true) ? repartitionAbonnement(c.clientNom) : null;
+    var s = JSON.stringify(dossiersDu(c).map(function(v){ var o = projeter(v); if(rep && rep.parDossier[v.id] !== undefined) o.aboPart = rep.parDossier[v.id]; return o; }));
+    return {vehicules: s, forfait: abonnementPour(c, rep)};
+  }
+  return {planifier: planifier, publier: publier, projeter: projeter, forcer: forcer, actif: actif, repartitionAbonnement: repartitionAbonnement, apercu: apercu};
 })();
 
 // ---------------------------------------------------------------- comptes du personnel

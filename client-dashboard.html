@@ -119,9 +119,60 @@ var firebaseConfig = {
   appId: "1:200279404694:web:ab323a97692797967952b7",
   databaseURL: "https://garage-smart-erp-default-rtdb.firebaseio.com"
 };
-firebase.initializeApp(firebaseConfig);
-var auth = firebase.auth();
-var db = firebase.database();
+// ── APERCU DEPUIS GARAGEOS (03/12/2026) ─────────────────────────────────────
+// client-dashboard.html?apercu=1 ouvert DANS GarageOS (meme site) : aucune connexion Firebase ici.
+// GarageOS fournit exactement ce qu'il publie pour le compte choisi. Lecture seule : pas d'envoi de
+// message, pas de deconnexion (la session du poste GarageOS n'est jamais touchee).
+var APERCU_DEMANDE = /[?&]apercu=1(&|#|$)/.test(location.search + '#');
+var GOS_APERCU = null;
+if(APERCU_DEMANDE){
+  try{ if(window.parent !== window && typeof window.parent.gosApercuPortailDonnees === 'function') GOS_APERCU = window.parent.gosApercuPortailDonnees(); }catch(e){ GOS_APERCU = null; }
+}
+function apercuSnap(v){ return {val: function(){ return v === undefined ? null : v; }, exists: function(){ return v !== undefined && v !== null; }, forEach: function(){ return false; }}; }
+function apercuAuth(){
+  return {currentUser: GOS_APERCU ? {uid: 'apercu'} : null,
+    onAuthStateChanged: function(cb){ if(GOS_APERCU) setTimeout(function(){ cb({uid: 'apercu'}); }, 0);
+      else window.addEventListener('DOMContentLoaded', function(){ var m = document.getElementById('mainContent');
+        if(m) m.innerHTML = '<div class="empty">Apercu indisponible : ouvrez cette page depuis GarageOS (Clients, bouton « Vue portail »), profil Direction.</div>'; }); },
+    signOut: function(){ return Promise.resolve(); }};
+}
+function apercuDb(){
+  var donnees = function(chemin){
+    if(!GOS_APERCU) return null;
+    if(chemin === 'gos_client_accounts/apercu') return GOS_APERCU.compte;
+    if(chemin === 'gos_portail/apercu/vehicules') return GOS_APERCU.vehicules;
+    if(chemin === 'gos_portail/apercu/forfait') return GOS_APERCU.forfait || null;
+    return null;   // messages : rien de lu ni d'ecrit en apercu
+  };
+  var refus = function(){ return Promise.reject(new Error('Apercu en lecture seule')); };
+  return {ref: function(chemin){ return {
+    once: function(){ return Promise.resolve(apercuSnap(donnees(chemin))); },
+    on: function(type, cb){ if(cb) cb(apercuSnap(null)); }, off: function(){},
+    set: refus, update: refus, remove: refus, push: function(){ return {key: 'apercu', set: refus}; } }; }};
+}
+function apercuInterdit(){ alert('Apercu du portail en lecture seule : action reservee au client.'); }
+if(APERCU_DEMANDE){
+  window.addEventListener('DOMContentLoaded', function(){
+    // liens entre pages du portail : rester en apercu
+    Array.prototype.forEach.call(document.querySelectorAll('a[href^="client-"]'), function(a){
+      var h = a.getAttribute('href'), i = h.indexOf('#');
+      a.setAttribute('href', (i < 0 ? h : h.slice(0, i)) + '?apercu=1' + (i < 0 ? '' : h.slice(i)));
+    });
+    // « Deconnexion » -> « Fermer l'apercu » (ne deconnecte jamais le poste GarageOS)
+    Array.prototype.forEach.call(document.querySelectorAll('button'), function(b){
+      if(/deconnexion/i.test(b.textContent)){ b.textContent = '✖ Fermer l\'apercu';
+        b.removeAttribute('onclick');
+        b.onclick = function(e){ e.preventDefault(); try{ window.parent.gosFermerApercuPortail(); }catch(x){} }; }
+    });
+    var bandeau = document.createElement('div');
+    bandeau.style.cssText = 'background:#FAEEDA;color:#854F0B;font:600 12px sans-serif;text-align:center;padding:5px 10px';
+    bandeau.textContent = 'APERCU GARAGEOS — ce que voit le client' + (GOS_APERCU && GOS_APERCU.compte && GOS_APERCU.compte.nomContact ? ' (compte ' + GOS_APERCU.compte.nomContact + ')' : '') + ' — lecture seule';
+    document.body.insertBefore(bandeau, document.body.firstChild);
+  });
+}
+if(!APERCU_DEMANDE) firebase.initializeApp(firebaseConfig);
+var auth = APERCU_DEMANDE ? apercuAuth() : firebase.auth();
+var db = APERCU_DEMANDE ? apercuDb() : firebase.database();
 
 var compteClient = null;
 var mesVehicules = [];
@@ -2548,6 +2599,7 @@ function escapeHtml(s){
 }
 
 function envoyerMessage(){
+  if(APERCU_DEMANDE){ apercuInterdit(); return; }
   var input = document.getElementById('msgInput');
   var texte = input.value.trim();
   if(!texte || !vehiculeMessagerieActuel) return;
@@ -2564,6 +2616,7 @@ function envoyerMessage(){
 }
 
 function marquerMessagesLus(vehiculeId, messages){
+  if(APERCU_DEMANDE) return;
   Object.keys(messages).forEach(function(id){
     var m = messages[id];
     if(m.auteur==='garage' && !m.lu){
@@ -2592,6 +2645,7 @@ function chargerCompteursMessagesNonLus(){
 }
 
 function deconnexion(){
+  if(APERCU_DEMANDE){ try{ window.parent.gosFermerApercuPortail(); }catch(e){} return; }
   auth.signOut().then(function(){
     window.location.href = 'client.html';
   });
