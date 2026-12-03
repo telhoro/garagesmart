@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-03.37';
+var GOS_VERSION = '2026-12-03.38';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -163,14 +163,28 @@ var GOS_VERSION = '2026-12-03.37';
   }
   function afficherBandeau(){
     if(bandeauAffiche) return; bandeauAffiche = true;
+    // v.38 (03/12/2026) : tant que la nouvelle version n'est pas chargee, l'application passe en
+    // CONSULTATION UNIQUEMENT (aucune nouvelle saisie) pour eviter les conflits entre versions.
+    // Les saisies deja envoyees au moment de la detection finissent de partir normalement.
+    window.GOS_MAJ_EN_ATTENTE = true;
+    try{ if(typeof gosMajPastille === 'function'){ gosEtatAffiche = null; gosMajPastille(); } }catch(e){}
     var b = document.createElement('div');
     b.id = 'gosBandeauNouvelleVersion';
     b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:100000;background:#185FA5;color:#fff;font:600 13px sans-serif;padding:9px 14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;box-shadow:0 2px 6px rgba(0,0,0,.2)';
-    b.innerHTML = '<span>&#x1F504; Une nouvelle version de GarageOS a ete publiee. Rechargez pour l\'utiliser (terminez d\'abord une saisie en cours).</span>'
-      + '<button style="background:#fff;color:#185FA5;border:0;border-radius:6px;padding:5px 14px;font-weight:700;cursor:pointer" onclick="location.reload()">Recharger maintenant</button>'
-      + '<button style="background:transparent;color:#fff;border:1px solid rgba(255,255,255,.6);border-radius:6px;padding:4px 10px;cursor:pointer" onclick="this.parentNode.remove()">Plus tard</button>';
+    b.innerHTML = '<span>&#x1F504; Une nouvelle version de GarageOS a ete publiee. <u>Consultation uniquement</u> jusqu\'au rechargement, pour eviter les conflits : rechargez pour continuer a saisir.</span>'
+      + '<button id="gosBtnRecharger" style="background:#fff;color:#185FA5;border:0;border-radius:6px;padding:5px 14px;font-weight:700;cursor:pointer" onclick="gosRechargerNouvelleVersion()">Recharger maintenant</button>'
+      + '<button style="background:transparent;color:#fff;border:1px solid rgba(255,255,255,.6);border-radius:6px;padding:4px 10px;cursor:pointer" onclick="this.parentNode.style.display=\'none\'">Masquer (reste en consultation)</button>';
     document.body.appendChild(b);
   }
+  // Recharger seulement quand les saisies deja parties ont ete recues par le serveur (20 s au plus)
+  window.gosRechargerNouvelleVersion = function(){
+    var bt = document.getElementById('gosBtnRecharger'), t0 = Date.now();
+    (function attendre(){
+      var n = 0; try{ n = GOS_SYNC.opsEnAttente().length; }catch(e){}
+      if(n > 0 && Date.now() - t0 < 20000){ if(bt){ bt.disabled = true; bt.textContent = 'Envoi des dernieres saisies (' + n + ')...'; } setTimeout(attendre, 700); return; }
+      location.reload();
+    })();
+  };
   function verifier(){
     lireEmpreinte().then(function(e){
       if(!e) return;
@@ -4483,7 +4497,10 @@ function renderHistoriqueParEntreprise(allV, mode){
   // Les dossiers clotures ne sont pas pris en compte dans cette vue (demande du 06/11/2026)
   var nbClotures = allV.filter(function(v){ return HIST_ST_CLOTURES.indexOf(v.status) >= 0; }).length;
   allV = allV.filter(function(v){ return HIST_ST_CLOTURES.indexOf(v.status) < 0; });
-  if(!allV.length) return '<div class="card"><div class="empty">Aucun dossier en cours (' + nbClotures + ' dossier(s) cloture(s) non pris en compte)</div></div>';
+  // v.38 (03/12/2026) : les devis differes n'apparaissent plus dans les regroupements
+  var nbDifferes = allV.filter(function(v){ return v.status === 'devis_differe'; }).length;
+  allV = allV.filter(function(v){ return v.status !== 'devis_differe'; });
+  if(!allV.length) return '<div class="card"><div class="empty">Aucun dossier en cours (' + nbClotures + ' dossier(s) cloture(s) et ' + nbDifferes + ' devis differe(s) non pris en compte)</div></div>';
   // v.37 : un bloc par client du type choisi (entreprises OU particuliers), par ordre alphabetique
   var veutEnt = mode !== 'particulier', blocs = {}, nbAutres = 0;
   allV.forEach(function(v){
@@ -4500,7 +4517,7 @@ function renderHistoriqueParEntreprise(allV, mode){
   }).sort(function(a, b){ return a.nom.localeCompare(b.nom, 'fr', {sensitivity: 'base'}); });
   if(!liste.length) return '<div class="card"><div class="empty">Aucun dossier en cours pour les ' + (veutEnt ? 'entreprises' : 'particuliers') + '.</div></div>';
   var nbV = liste.reduce(function(t, b){ return t + b.vehicules.length; }, 0);
-  var html = '<div class="xs muted" style="margin-bottom:10px">' + liste.length + ' ' + (veutEnt ? 'entreprise(s)' : 'particulier(s)') + ' — ' + nbV + ' vehicule(s), par ordre alphabetique — dossiers clotures non pris en compte' + (nbClotures ? ' (' + nbClotures + ')' : '') + ' — chaque bloc peut etre trie par entree, delai d\'immobilisation ou statut.</div>';
+  var html = '<div class="xs muted" style="margin-bottom:10px">' + liste.length + ' ' + (veutEnt ? 'entreprise(s)' : 'particulier(s)') + ' — ' + nbV + ' vehicule(s), par ordre alphabetique — dossiers clotures' + (nbClotures ? ' (' + nbClotures + ')' : '') + ' et devis differes' + (nbDifferes ? ' (' + nbDifferes + ')' : '') + ' non pris en compte — chaque bloc peut etre trie par entree, delai d\'immobilisation ou statut.</div>';
   liste.forEach(function(b){
     var tri = historiqueTriBloc[b.cle] || 'recent';
     var vs = b.vehicules.slice().sort(function(x, y){
@@ -39488,7 +39505,7 @@ var GOS_SYNC = (function(){
     if(!COLL[cle]) return;
     if(!localEstPret) return;          // avant la fin du chargement local : rien a comparer
     // SYNC EN LIGNE : serveur injoignable -> aucune operation, retour au dernier etat connu
-    if(!ecritureAutorisee()){ refuserHorsLigne(cle); return; }
+    if(!ecritureAutorisee() || majEnAttente()){ refuserHorsLigne(cle); return; }
     // C-09 v4 : l'interface empeche la saisie pendant l'attente du serveur. Si
     // une ecriture arrive tout de meme ici, c'est un ecrivain automatique qu'il
     // faut identifier : on le trace au lieu de le deviner apres coup.
@@ -39503,7 +39520,7 @@ var GOS_SYNC = (function(){
   function stockDelta(article, dQte, dRes, options){
     if(!GOS_SYNC_CFG.stockDifferentiel || !article || !localEstPret) return;
     // SYNC EN LIGNE : un mouvement de stock exige le serveur (controle du disponible)
-    if(!ecritureAutorisee()){ refuserHorsLigne('gos_stock'); return; }
+    if(!ecritureAutorisee() || majEnAttente()){ refuserHorsLigne('gos_stock'); return; }
     options = options || {};
     var cle = 'gos_stock', id = idDe(COLL[cle], article);
     if(!ombre[cle]) ombre[cle] = clone(enCarte(COLL[cle], COLL[cle].lire()));
@@ -39541,6 +39558,9 @@ var GOS_SYNC = (function(){
   // 'actualisation' reste autorise : le voile de chargement bloque deja l'interface,
   // seules les ecritures automatiques passent, et elles ne partent qu'apres reception.
   function ecritureAutorisee(){ var e = etatConnexion(); return e === 'ok' || e === 'envoi' || e === 'actualisation'; }
+  // v.38 : nouvelle version publiee et pas encore chargee -> aucune NOUVELLE ecriture (la file deja
+  // constituee continue de partir : ecritureAutorisee() reste inchangee pour la transmission)
+  function majEnAttente(){ return window.GOS_MAJ_EN_ATTENTE === true; }
   function planifierRafraichissement(){
     if(rafraichissementPrevu) return; rafraichissementPrevu = true;
     setTimeout(function(){
@@ -39555,6 +39575,7 @@ var GOS_SYNC = (function(){
     var e = etatConnexion();
     var pourquoi = e === 'serveur_muet' ? 'Le serveur ne repond pas.' : (e === 'donnees_non_recues' ? 'Les donnees du serveur ne sont pas arrivees.' : 'Connexion au serveur interrompue.');
     var f = window.gosToastBrut || window.afficherToastNotif;
+    if(majEnAttente() && ecritureAutorisee()){ if(typeof f === 'function') f('Modification non enregistree', 'Une nouvelle version de GarageOS a ete publiee : consultation uniquement. Cliquez sur « Recharger maintenant » dans le bandeau bleu, puis refaites la saisie.', 'alerte'); return; }
     if(typeof f === 'function') f('Modification non enregistree', pourquoi + ' Consultation uniquement : reessayez quand l\'indicateur repasse au vert.', 'alerte');
   }
   function refuserHorsLigne(cle){
@@ -40209,7 +40230,7 @@ var GOS_SYNC = (function(){
   function resoudreConflit(k, action){
     var c = conflitsOuverts[k]; if(!c || !db) return;
     // SYNC ARBITRAGE : une decision est une ecriture -> serveur joignable obligatoire
-    if(!ecritureAutorisee()){ dernierRefus = Date.now(); avisRefus(); return; }
+    if(!ecritureAutorisee() || majEnAttente()){ dernierRefus = Date.now(); avisRefus(); return; }
     if(action === 'appliquer' && c.type === 'operation_non_appliquee' && COLL[c.collection]){
       var pj = null; try{ pj = c.patchOpJson ? JSON.parse(c.patchOpJson) : null; }catch(e){}
       if(!pj || !pj.length) return;
@@ -40386,15 +40407,18 @@ var GOS_ETATS_CONNEXION = {
   hors_ligne:         {c: '#A32D2D', t: 'Hors connexion — consultation uniquement (donnees peut-etre anciennes)'},
   serveur_muet:       {c: '#A32D2D', t: 'Le serveur ne repond pas — consultation uniquement'},
   donnees_non_recues: {c: '#A32D2D', t: 'Donnees non recues — consultation uniquement'},
-  arrete:             {c: '#A32D2D', t: 'Session arretee'}
+  arrete:             {c: '#A32D2D', t: 'Session arretee'},
+  maj_en_attente:     {c: '#185FA5', t: 'Nouvelle version publiee — consultation uniquement, rechargez la page'}   // v.38
 };
 var gosEtatAffiche = null;
 function gosEnLectureSeule(){
+  if(window.GOS_MAJ_EN_ATTENTE === true) return true;   // v.38 : nouvelle version a charger
   try{ return typeof GOS_SYNC !== 'undefined' && !GOS_SYNC.ecritureAutorisee(); }catch(e){ return true; }
 }
 function gosMajPastille(){
   if(typeof GOS_SYNC === 'undefined' || !document.body) return;
   var etat = 'hors_ligne'; try{ etat = GOS_SYNC.etatConnexion(); }catch(e){}
+  if(window.GOS_MAJ_EN_ATTENTE === true && (etat === 'ok' || etat === 'envoi' || etat === 'actualisation')) etat = 'maj_en_attente';   // v.38
   var lectureSeule = gosEnLectureSeule();
   if(document.body.classList.contains('gos-lecture-seule') !== lectureSeule){
     document.body.classList.toggle('gos-lecture-seule', lectureSeule);
@@ -40465,8 +40489,10 @@ function gosMarquerBoutonsEcriture(){
     if(!el || !gosEstBoutonEcriture(el)) return;
     ev.preventDefault(); ev.stopImmediatePropagation();
     var e = 'hors_ligne'; try{ e = GOS_SYNC.etatConnexion(); }catch(x){}
+    if(window.GOS_MAJ_EN_ATTENTE === true) e = 'maj_en_attente';   // v.38
     var f = window.gosToastBrut || afficherToastNotif;
-    f('Consultation uniquement', (GOS_ETATS_CONNEXION[e] || GOS_ETATS_CONNEXION.hors_ligne).t + '. Cette action sera possible quand l\'indicateur repassera au vert.', 'alerte');
+    f('Consultation uniquement', e === 'maj_en_attente' ? 'Une nouvelle version de GarageOS a ete publiee. Cliquez sur « Recharger maintenant » dans le bandeau bleu pour pouvoir enregistrer.'
+      : (GOS_ETATS_CONNEXION[e] || GOS_ETATS_CONNEXION.hors_ligne).t + '. Cette action sera possible quand l\'indicateur repassera au vert.', 'alerte');
   }, true);
   // Le contenu change sans cesse (renderPage) : on remarque les boutons en lecture seule.
   try{
