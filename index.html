@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-03.38';
+var GOS_VERSION = '2026-12-03.39';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -7323,6 +7323,7 @@ function pageRentabiliteTKM(){
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var totalAchat = lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0);
     var totalVente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    totalVente = Math.max(0, totalVente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     var marge = totalVente - totalAchat;
     var tauxMarge = totalVente>0 ? (marge/totalVente*100) : 0;
     var dateRef = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
@@ -7424,6 +7425,7 @@ function pageRentabiliteSinistres(){
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var totalAchat = lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0);
     var totalVente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    totalVente = Math.max(0, totalVente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     var marge = totalVente - totalAchat;
     var tauxMarge = totalVente>0 ? (marge/totalVente*100) : 0;
     var dateRef = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
@@ -7526,6 +7528,7 @@ function pageRentabilite(){
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var totalAchat = lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0);
     var totalVente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    totalVente = Math.max(0, totalVente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     var marge = totalVente - totalAchat;
     var tauxMarge = totalVente>0 ? (marge/totalVente*100) : 0;
     var dateRef = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
@@ -7782,6 +7785,7 @@ function collecterCAParClientMois(modeFiltre){
   }).forEach(function(v){
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var totalVente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    totalVente = Math.max(0, totalVente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     if(!totalVente) return;
     var dateRef = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
     if(!dateRef) return;
@@ -7921,6 +7925,7 @@ function calculerMetriquesFinancieres(borneDebut, borneFin){
     if(dateFacture<borneDebut || dateFacture>borneFin) return;
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var vente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    vente = Math.max(0, vente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     var achat = lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0);
     if(v.typeClient==='forfait' && !estDossierAssurance(v)){   // PAYEUR : assurance -> CA devis
       if(chiffrageSurPrixAchat(v)) vente = 0;   // CA FORFAIT = ABONNEMENTS (meme regle que le tableau de bord)
@@ -7970,7 +7975,7 @@ function calculerMetriquesFinancieres(borneDebut, borneFin){
     var dateFacture = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
     if(dateFacture>=borneDebut && dateFacture<=borneFin){
       var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
-      factureSurPeriode += lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+      factureSurPeriode += Math.max(0, lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0) - montantPerte(v));   // v.38 PERTE
     }
     // Encaissement realise : base sur la date REELLE de chaque versement,
     // pas sur la date de la facture — un paiement recu maintenant pour
@@ -8137,7 +8142,7 @@ function rapportKPIs(sectionId, bornes){
       var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
       return {
         client:v.client,
-        totalVente: lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0),
+        totalVente: Math.max(0, lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0) - montantPerte(v)),   // v.38 PERTE
         totalAchat: lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0)
       };
     });
@@ -8239,6 +8244,7 @@ function rapportDetail(sectionId, bornes){
       if(estForfait ? v.typeClient!=='forfait' : v.typeClient==='forfait') return;
       var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
       var vente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+      vente = Math.max(0, vente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
       var achat = lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0);
       if(!parClient[v.client]) parClient[v.client] = {client:v.client, nb:0, vente:0, achat:0};
       parClient[v.client].nb++; parClient[v.client].vente+=vente; parClient[v.client].achat+=achat;
@@ -8281,6 +8287,7 @@ function collecterCATotalParMois(){
     if(!v.chiffrage || !v.chiffrage.lignes) return;
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var vente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    vente = Math.max(0, vente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     if(!vente) return;
     var dateFacture = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
     if(!dateFacture) return;
@@ -10834,6 +10841,7 @@ function collecterFacturesNonDeposees(){
     var montantFacture = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
     if(!montantFacture) return;
     if(chiffrageSurPrixAchat(v)) return;   // forfait pur : couvert par l'abonnement, aucune facture
+    if(estEnPerte(v)) return;   // v.38 PERTE
     var estDeposee = v.status==='facture_deposee' || v.status==='dossier_cloture';
     if(estDeposee) return;
     if(LIV_ST.indexOf(v.status)<0) return; // pas encore arrive au stade facturation : pas pertinent ici
@@ -11166,8 +11174,17 @@ function bilanCollecterFactures(){
     if(!dansPeriode(dateVal)) return;
     var lignes = v.chiffrage.lignes.filter(function(cl){ return (cl.piece||'').trim() && cl.valideDir === true; });
     var ca = lignes.reduce(function(s, cl){ return s + montantChiffrageLigne(cl); }, 0);
+    ca = Math.max(0, ca - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     var cout = lignes.reduce(function(s, cl){ return s + (parseFloat(cl.prixAchat)||0) * (parseInt(cl.qte)||1); }, 0);
     var forfaitPur = (v.typeClient === 'forfait' && chiffrageSurPrixAchat(v));
+    if(estEnPerte(v)){   // v.38 PERTE : CA reduit a l'encaisse, rien a recouvrir, cout = perte
+      factures.push({type: 'devis', client: payeurDossier(v) || v.client || 'Client non renseigne', perte: true,
+        libelle: (v.immat || '') + ' ' + (v.marque || '') + ' ' + (v.modele || '') + ' — PERTE : ' + Math.round(montantPerte(v)).toLocaleString('fr-FR', GOS_FMT0) + ' FCFA retires du CA',
+        ca: ca, paye: Math.min(ca, parseFloat(v.montantPaye)||0), cout: cout, reste: 0, aFacturer: 0, impaye: 0,
+        etat: 'solde', echeance: null, dateRef: dateVal, dateDepot: v.factureDeposeeLe || 0, deposee: !!v.factureDeposeeLe,
+        numero: v.numeroFactureExterne || '', jours: null});
+      return;
+    }
     if(forfaitPur){
       // Couvert par l'abonnement : pas de CA, mais son cout pese sur la marge du client
       if(cout) factures.push({type: 'cout_forfait', client: v.client || 'Client non renseigne', ca: 0, paye: 0, reste: 0, cout: cout, enCours: false, dateRef: dateVal});
@@ -11953,13 +11970,15 @@ function pageCreances(){
       enRetard = dateEcheance>0 && dateEcheance<Date.now();
     }
     var statut = v.paiementStatut || (factureDeposee ? 'en_attente' : 'attente_depot');
-    if(datePaiement && montantPaye>=montantFacture) statut='paye';
+    if(estEnPerte(v)) statut = 'perte';   // v.38 PERTE
+    else if(datePaiement && montantPaye>=montantFacture) statut='paye';
     else if(montantPaye>0 && montantPaye<montantFacture) statut='partiel';
     else if(!factureDeposee) statut='attente_depot';
     else if(!datePaiement) statut = enRetard ? 'retard' : 'en_attente';
     var delaiJours = (factureDeposee && dateFacture) ? Math.floor((Date.now()-dateFacture)/86400000) : 0;
-    var resteARecouvrir = montantFacture - montantPaye;
+    var resteARecouvrir = estEnPerte(v) ? 0 : montantFacture - montantPaye;   // v.38 PERTE
     return {
+      perte: estEnPerte(v) ? v.perte : null,
       acompte: acomptesRecus(v),
       id:v.id, immat:v.immat, marque:v.marque, modele:v.modele,
       client:payeurDossier(v), clientVehicule:v.client, tel:v.tel, entite:estDossierAssurance(v)?'Entreprise':(v.entite||'Particulier'),   // PAYEUR
@@ -12011,6 +12030,8 @@ function pageCreances(){
   if(creancesFiltre==='en_attente') filtres = dossiers.filter(function(d){return d.statut==='en_attente'||d.statut==='retard';});
   else if(creancesFiltre==='partiel') filtres = dossiers.filter(function(d){return d.statut==='partiel';});
   else if(creancesFiltre==='paye')   filtres = dossiers.filter(function(d){return d.statut==='paye';});
+  else if(creancesFiltre==='perte')  filtres = dossiers.filter(function(d){return d.statut==='perte';});   // v.38 PERTE
+  else filtres = dossiers.filter(function(d){return d.statut!=='perte';});
 
   // Tri
   filtres.sort(function(a,b){
@@ -12023,12 +12044,14 @@ function pageCreances(){
   // KPI
   var totalFacture   = dossiers.reduce(function(s,d){return s+d.montantFacture;},0);
   var totalPaye      = dossiers.reduce(function(s,d){return s+d.montantPaye;},0);
-  var totalDehors    = dossiers.filter(function(d){return d.statut!=='paye';}).reduce(function(s,d){return s+d.resteARecouvrir;},0);
+  var totalDehors    = dossiers.filter(function(d){return d.statut!=='paye' && d.statut!=='perte';}).reduce(function(s,d){return s+d.resteARecouvrir;},0);
+  var pertesListe    = dossiers.filter(function(d){return d.statut==='perte';});   // v.38 PERTE
+  var totalPertes    = pertesListe.reduce(function(s,d){return s+(d.perte.montant||0);},0);
   var nbEnAttente    = dossiers.filter(function(d){return d.statut==='en_attente'||d.statut==='retard';}).length;
   var nbPartiel      = dossiers.filter(function(d){return d.statut==='partiel';}).length;
   var nbPaye         = dossiers.filter(function(d){return d.statut==='paye';}).length;
-  var nbRetard30     = dossiers.filter(function(d){return d.statut!=='paye'&&d.delaiJours>30;}).length;
-  var nbRetard60     = dossiers.filter(function(d){return d.statut!=='paye'&&d.delaiJours>60;}).length;
+  var nbRetard30     = dossiers.filter(function(d){return d.statut!=='paye'&&d.statut!=='perte'&&d.delaiJours>30;}).length;
+  var nbRetard60     = dossiers.filter(function(d){return d.statut!=='paye'&&d.statut!=='perte'&&d.delaiJours>60;}).length;
   var delaiMoyen     = (function(){
     var payes = dossiers.filter(function(d){return d.statut==='paye'&&d.datePaiement&&d.dateFacture;});
     if(!payes.length) return '—';
@@ -12047,7 +12070,9 @@ function pageCreances(){
   html += kpi('Total facture', totalFacture?totalFacture.toLocaleString('fr-FR', GOS_FMT0)+' FCFA':'—', 'blue');
   html += kpi('Total encaisse', totalPaye?totalPaye.toLocaleString('fr-FR', GOS_FMT0)+' FCFA':'—', 'green');
   html += kpi('Delai moyen paiement', delaiMoyen, '');
-  html += '</div></div>';
+  html += '</div>';
+  if(pertesListe.length) html += '<div class="xs" style="margin-top:8px;color:#A32D2D">&#x1F4C9; Pertes sur impayes : <strong>'+totalPertes.toLocaleString('fr-FR', GOS_FMT0)+' FCFA</strong> retires du CA ('+pertesListe.length+' facture'+(pertesListe.length>1?'s':'')+') — non comptes dans « a recouvrir ». Voir le filtre « Pertes ».</div>';
+  html += '</div>';
 
   html += '<div class="kgrid k4" style="margin-bottom:16px">';
   html += kpi('En attente', nbEnAttente, nbEnAttente>0?'amber':'');
@@ -12059,7 +12084,7 @@ function pageCreances(){
   // Filtres et tri
   html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">';
   html += '<div class="flex gap6">';
-  [{v:'toutes',l:'Toutes'},{v:'en_attente',l:'En attente'},{v:'partiel',l:'Partiel'},{v:'paye',l:'Payes'}].forEach(function(f){
+  [{v:'toutes',l:'Toutes'},{v:'en_attente',l:'En attente'},{v:'partiel',l:'Partiel'},{v:'paye',l:'Payes'},{v:'perte',l:'&#x1F4C9; Pertes'+(pertesListe.length?' ('+pertesListe.length+')':'')}].forEach(function(f){
     html += '<button class="btn btn-sm'+(creancesFiltre===f.v?' btn-primary':'')+'" data-cf="'+f.v+'" onclick="setCreancesFiltreByEl(this)">'+f.l+'</button>';
   });
   html += '</div>';
@@ -12075,7 +12100,7 @@ function pageCreances(){
   html += '</div></div>';
 
   // Tableau
-  if(creancesVue==='clients'){ html += creancesParClient(dossiers, enCoursNonFactures); html += htmlModalStatutFacturesClient(); return html; }
+  if(creancesVue==='clients' && creancesFiltre!=='perte'){ html += creancesParClient(dossiers, enCoursNonFactures); html += htmlModalStatutFacturesClient(); return html; }
   html += '<div class="card"><div class="card-head">Dossiers ('+filtres.length+')</div>';
   if(!filtres.length){ html += '<div class="empty">Aucun dossier</div></div>'; html += htmlModalStatutFacturesClient(); return html; }
   html += '<div class="tw"><table><thead><tr>';
@@ -12088,6 +12113,7 @@ function pageCreances(){
     var delaiColor = d.statut==='paye'?'#3B6D11':estAttenteDepot?'#888':estRetard?'#A32D2D':'#185FA5';
     var statutBadge = d.statut==='paye'?'b-green':d.statut==='partiel'?'b-amber':estAttenteDepot?'b-gray':estRetard?'b-red':'b-blue';
     var statutLabel = d.statut==='paye'?'&#x2714; Paye':d.statut==='partiel'?'Partiel':estAttenteDepot?'En attente de depot':estRetard?'En retard':'Pas encore echue';
+    if(d.statut==='perte'){ statutBadge = 'b-red'; statutLabel = '&#x1F4C9; Perte'; delaiColor = '#888'; alerte = ''; }   // v.38 PERTE
     var alerte = estRetard ? (d.delaiJours>60?'&#x1F534;':d.delaiJours>30?'&#x1F7E1;':'') : '';
 
     html += '<tr style="'+(estRetard&&d.delaiJours>60?'background:#FFF5F5':estRetard&&d.delaiJours>30?'background:#FFFBF0':'')+'">';
@@ -12111,8 +12137,15 @@ function pageCreances(){
     if(d.isForfaitFacture){
       html += '<button class="btn btn-success btn-sm" data-pk="'+d.periodeKey+'" data-montant="'+d.montantFacture+'" onclick="payerFactureForfaitByEl(this)" title="Enregistrer paiement">&#x1F4B5;</button>';
     } else {
+      if(d.statut==='perte'){
+        html += '<span class="xs" style="color:#A32D2D" title="Motif : '+escapeHtmlSimple(d.perte.motif||'')+'">'+Math.round(d.perte.montant).toLocaleString('fr-FR', GOS_FMT0)+' retires du CA<br><span class="muted">le '+new Date(d.perte.le).toLocaleDateString('fr-FR')+' — '+escapeHtmlSimple(d.perte.motif||'')+'</span></span>';
+        if(currentRole==='direction') html += '<button class="btn btn-sm" style="color:#185FA5;border-color:#B5D4F4;white-space:nowrap" data-vid="'+d.id+'" onclick="annulerPerteByEl(this)" title="Le client a finalement paye, ou la perte etait une erreur">&#x21A9; Annuler la perte</button>';
+      } else {
       html += '<button class="btn btn-success btn-sm" data-vid="'+d.id+'" onclick="ouvrirSaisiePaiement(this)" title="Enregistrer paiement">&#x1F4B5;</button>';
       html += '<button class="btn btn-sm" data-vid="'+d.id+'" onclick="ouvrirNumerosFactureByEl(this)" title="Modifier N° facture / reference / delai">&#x270F;</button>';
+      // v.38 PERTE : client qui ne paiera pas (Direction uniquement)
+      if(d.statut!=='paye' && d.resteARecouvrir>0 && perteAutorisee(d.id)) html += '<button class="btn btn-sm" style="color:#A32D2D;border-color:#EEC4C4;white-space:nowrap" data-vid="'+d.id+'" onclick="ouvrirPerteByEl(this)" title="Passer en perte : le reste impaye est retire du CA, les depenses du dossier deviennent une perte">&#x1F4C9; Perte</button>';
+      }
     }
     html += '<button class="btn btn-sm" data-vid="'+d.id+'" onclick="openDetById(this)" title="Voir la fiche">&#x1F441;</button>';
     html += '</div></td>';
@@ -12133,6 +12166,79 @@ function montantDevisDossier(v){
   var lignes = (v && v.chiffrage && v.chiffrage.lignes) ? v.chiffrage.lignes : [];
   return lignes.filter(function(cl){ return (cl.piece||'').trim(); })
                .reduce(function(s, cl){ return s + montantChiffrageLigne(cl); }, 0);
+}
+
+// ── PERTE SUR IMPAYE (v.38, 03/12/2026) ─────────────────────────────────────
+// Un client devis qui ne paiera pas : la Direction passe la facture en perte (bouton « Perte » de
+// Facturation, motif obligatoire, annulable). Le RESTE IMPAYE est retire du chiffre d'affaires, au mois
+// de la facture ; les depenses du dossier (pieces) restent dans les depenses et apparaissent en
+// « Pertes sur impayes ». La facture sort des creances, echeances et de l'exposition. Elle reste
+// visible sur le portail du client (il doit toujours l'argent). Pas pour les factures forfait.
+function estEnPerte(v){ return !!(v && v.perte && v.perte.montant > 0); }
+function montantPerte(v){ return estEnPerte(v) ? (parseFloat(v.perte.montant) || 0) : 0; }
+function depensesDossier(v){
+  return ((v && v.chiffrage && v.chiffrage.lignes) || []).filter(function(cl){ return (cl.piece||'').trim() && cl.valideDir === true; })
+    .reduce(function(s, cl){ return s + (parseFloat(cl.prixAchat)||0) * (parseInt(cl.qte)||1); }, 0);
+}
+// Perte possible : Direction, dossier devis (jamais un client forfait), facture non soldee.
+function perteAutorisee(vid){
+  if(currentRole !== 'direction') return false;
+  var v = vehicles.find(function(x){ return x.id === vid; });
+  if(!v || estEnPerte(v) || v.typeClient === 'forfait' || chiffrageSurPrixAchat(v)) return false;
+  return montantFactureBrut(v) - (parseFloat(v.montantPaye) || 0) > 0;
+}
+function escapeHtmlSimple(t){ return String(t==null?'':t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function montantFactureBrut(v){ return ((v.chiffrage && v.chiffrage.lignes) || []).filter(function(cl){ return (cl.piece||'').trim(); }).reduce(function(s, cl){ return s + montantChiffrageLigne(cl); }, 0); }
+var _perteVid = null;
+function ouvrirPerteByEl(btn){
+  if(currentRole !== 'direction') return;
+  if(!perteAutorisee(btn.getAttribute('data-vid'))){ afficherToastNotif('Perte', 'Perte impossible sur ce dossier (client forfait, facture soldee ou deja en perte).', 'alerte'); return; }
+  var v = vehicles.find(function(x){ return x.id === btn.getAttribute('data-vid'); }); if(!v || estEnPerte(v)) return;
+  var facture = montantFactureBrut(v), paye = parseFloat(v.montantPaye) || 0, reste = Math.max(0, facture - paye);
+  if(!(reste > 0)){ afficherToastNotif('Perte', 'Cette facture est deja soldee.', 'alerte'); return; }
+  _perteVid = v.id;
+  var m = document.getElementById('modalPerte');
+  if(!m){ m = document.createElement('div'); m.id = 'modalPerte'; m.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9000;align-items:center;justify-content:center;padding:20px'; document.body.appendChild(m); }
+  var ligne = function(lib, val, st){ return '<tr><td style="padding:3px 14px 3px 0">'+lib+'</td><td style="text-align:right;font-family:monospace;'+(st||'')+'">'+fmtFCFA(val)+'</td></tr>'; };
+  m.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:540px;width:100%;padding:18px 20px">'
+    + '<div style="font-size:16px;font-weight:700;color:#A32D2D;margin-bottom:10px">&#x1F4C9; Passer la facture en perte</div>'
+    + '<div style="font-size:13px;margin-bottom:10px"><strong>'+escapeHtmlSimple(v.immat)+'</strong> — '+escapeHtmlSimple(payeurDossier(v))+(v.numeroFactureExterne?' — facture '+escapeHtmlSimple(v.numeroFactureExterne):'')+'</div>'
+    + '<table style="font-size:13px;margin-bottom:10px"><tbody>'
+    + ligne('Montant de la facture', facture) + ligne('Deja encaisse (reste dans le CA)', paye, 'color:#3B6D11')
+    + ligne('<strong>Retire du chiffre d\'affaires</strong> (mois de la facture)', reste, 'font-weight:700;color:#A32D2D')
+    + ligne('Depenses du dossier (pieces) passees en perte', depensesDossier(v), 'font-weight:700;color:#A32D2D') + '</tbody></table>'
+    + '<div class="xs muted" style="margin-bottom:8px">La facture sort des creances, des echeances et de l\'exposition. Elle reste visible chez le client sur son portail. Si le client paie finalement : Facturation, filtre « Pertes », bouton « Annuler la perte ».</div>'
+    + '<label class="xs" style="font-weight:600">Motif (obligatoire)</label><textarea id="perteMotif" class="inp" rows="2" style="width:100%;margin:4px 0 12px" maxlength="300" placeholder="ex. Client injoignable, entreprise fermee..."></textarea>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="document.getElementById(\'modalPerte\').style.display=\'none\'">Annuler</button>'
+    + '<button class="btn" style="background:#A32D2D;color:#fff;border-color:#A32D2D" onclick="validerPerte()">Passer en perte</button></div></div>';
+  m.style.display = 'flex';
+}
+function validerPerte(){
+  if(currentRole !== 'direction') return;
+  var v = vehicles.find(function(x){ return x.id === _perteVid; }); if(!v) return;
+  var motif = (document.getElementById('perteMotif').value || '').trim();
+  if(!motif){ afficherToastNotif('Perte', 'Indiquez le motif de la perte.', 'alerte'); return; }
+  var reste = Math.max(0, montantFactureBrut(v) - (parseFloat(v.montantPaye) || 0));
+  if(!(reste > 0)) return;
+  var qui = (typeof currentUser !== 'undefined' && currentUser && (currentUser.nom || currentUser.login)) || 'Direction';
+  v.perte = {montant: Math.round(reste), depenses: Math.round(depensesDossier(v)), le: Date.now(), par: String(qui).slice(0, 80), motif: motif.slice(0, 300)};
+  try{ ajouterCommentaireSysteme(v, '&#x1F4C9; Facture passee en PERTE par '+qui+' : '+Math.round(reste).toLocaleString('fr-FR', GOS_FMT0)+' FCFA retires du CA — motif : '+escapeHtmlSimple(motif.slice(0, 300)), undefined, {financier: true}); }catch(e){}
+  try{ if(typeof marquerVehiculeModifie === 'function') marquerVehiculeModifie(v.id); }catch(e){}
+  saveV();
+  document.getElementById('modalPerte').style.display = 'none';
+  afficherToastNotif('Perte enregistree', v.immat+' : '+fmtFCFA(reste)+' retires du chiffre d\'affaires.', 'ok');
+  renderPage();
+}
+function annulerPerteByEl(btn){
+  if(currentRole !== 'direction') return;
+  var v = vehicles.find(function(x){ return x.id === btn.getAttribute('data-vid'); }); if(!v || !estEnPerte(v)) return;
+  demanderConfirmation('Annuler la perte ?', 'La facture de '+v.immat+' ('+fmtFCFA(v.perte.montant)+') revient dans le chiffre d\'affaires et dans les creances a recouvrir.', function(){
+    var qui = (typeof currentUser !== 'undefined' && currentUser && (currentUser.nom || currentUser.login)) || 'Direction';
+    try{ ajouterCommentaireSysteme(v, '&#x21A9; Perte ANNULEE par '+qui+' : la facture ('+Math.round(v.perte.montant).toLocaleString('fr-FR', GOS_FMT0)+' FCFA) revient en creance.', undefined, {financier: true}); }catch(e){}
+    v.perte = null;
+    try{ if(typeof marquerVehiculeModifie === 'function') marquerVehiculeModifie(v.id); }catch(e){}
+    saveV(); renderPage();
+  });
 }
 
 // ── ACOMPTE ───────────────────────────────────────────────────────────────
@@ -13051,6 +13157,8 @@ function htmlCellulesFactureDetail(d){
   h += '<button class="btn btn-success btn-sm" style="font-size:10px;padding:2px 6px" data-vid="'+d.id+'" onclick="event.stopPropagation();ouvrirSaisiePaiement(this)" title="Enregistrer paiement">&#x1F4B5;</button>';
   h += '<button class="btn btn-sm" style="font-size:10px;padding:2px 6px" data-vid="'+d.id+'" onclick="event.stopPropagation();ouvrirNumerosFactureByEl(this)" title="Modifier N° facture / reference / delai">&#x270F;</button>';
   h += '<button class="btn btn-sm" style="font-size:10px;padding:2px 6px" data-vid="'+d.id+'" onclick="event.stopPropagation();openDetById(this)" title="Voir la fiche">&#x1F441;</button>';
+  // v.38 PERTE : client qui ne paiera pas (Direction, hors forfait)
+  if(d.statut!=='paye' && d.resteARecouvrir>0 && perteAutorisee(d.id)) h += '<button class="btn btn-sm" style="font-size:10px;padding:2px 6px;color:#A32D2D;border-color:#EEC4C4;white-space:nowrap" data-vid="'+d.id+'" onclick="event.stopPropagation();ouvrirPerteByEl(this)" title="Passer en perte : le reste impaye est retire du CA, les depenses du dossier deviennent une perte">&#x1F4C9; Perte</button>';
   h += '</div></td>';
   return h;
 }
@@ -13674,14 +13782,14 @@ function collecterExpositionFinanciere(){
     if(v.paiementStatut==='paye' && v.paiementDate) paye = Math.max(paye, rec);
     return {engage:eng, recuperable:rec, paye:paye};
   }
-  vehicles.filter(function(v){return v && (v.typeClient!=='forfait' || estDossierAssurance(v)) && !_dcPasEncoreValide(v);}).forEach(function(v){
+  vehicles.filter(function(v){return v && (v.typeClient!=='forfait' || estDossierAssurance(v)) && !_dcPasEncoreValide(v) && !estEnPerte(v);}).forEach(function(v){
     var b = _baseExpo(v); _expoBase[v.id] = b;
     var f = _familleExpo(v);
     _surplusFamille[f] = (_surplusFamille[f]||0) + Math.max(0, b.paye - b.recuperable);
   });
 
   // ── DEVIS : par dossier ──
-  vehicles.filter(function(v){return (v.typeClient!=='forfait' || estDossierAssurance(v)) && !_dcPasEncoreValide(v);}).forEach(function(v){   // EXPOSITION COHERENTE + PAYEUR : aussi sans piece (depenses Caisse) ; v.13 DC non valide exclu
+  vehicles.filter(function(v){return (v.typeClient!=='forfait' || estDossierAssurance(v)) && !_dcPasEncoreValide(v) && !estEnPerte(v);}).forEach(function(v){   // v.38 PERTE : sortie de l'exposition   // EXPOSITION COHERENTE + PAYEUR : aussi sans piece (depenses Caisse) ; v.13 DC non valide exclu
     // Seules les pieces dont l'ACHAT A ETE VALIDE par Direction (cl.valideDir)
     // representent un vrai engagement financier reel — une piece juste
     // presente dans le chiffrage mais jamais validee n'a pas encore ete
@@ -15081,6 +15189,7 @@ function calculerKPIsDashboardComplet(bornesActivite, bornesTreso){
   // d'un dossier forfait pur (chiffrageSurPrixAchat) sont une depense au prix d'achat, jamais du CA.
   // Un dossier assurance d'un client forfait reste facture a l'assureur au prix de vente (CA).
   var caForfaitAncienCalcul = 0;   // pour comparaison a l'ecran (transitoire)
+  var pertesDepenses = 0, pertesCA = 0, pertesNb = 0;   // v.38 PERTE
   var caHorsForfait = 0;           // HORS FORFAIT : CA devis des clients forfait (deja compte dans CA Devis)
   // REPARTITION CA : memes dossiers et memes montants que le CA de la periode
   var repartitionCA = {}, vehiculesTraites = {};
@@ -15091,6 +15200,7 @@ function calculerKPIsDashboardComplet(bornesActivite, bornesTreso){
     if(dateFacture<bornesActivite.deb || dateFacture>bornesActivite.fin) return;
     var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
     var vente = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+    vente = Math.max(0, vente - montantPerte(v));   // v.38 PERTE : impaye passe en perte retire du CA
     var achat = lignes.reduce(function(s,cl){return s+(parseFloat(cl.prixAchat)||0)*(parseInt(cl.qte)||1);},0);
     if(v.typeClient==='forfait' && !estDossierAssurance(v)){   // PAYEUR : assurance -> CA devis
       caForfaitAncienCalcul += vente;
@@ -15098,6 +15208,7 @@ function calculerKPIsDashboardComplet(bornesActivite, bornesTreso){
       caForfait+=vente; achatForfait+=achat;
     }
     else { caDevis+=vente; achatDevis+=achat; if(estHorsForfait(v)) caHorsForfait+=vente; }
+    if(estEnPerte(v)){ pertesDepenses += achat; pertesCA += montantPerte(v); pertesNb++; }   // v.38 PERTE (mois de la facture)
     // REPARTITION CA
     var catCA = categorieCADossier(v);
     repartitionCA[catCA].ca += vente;
@@ -15161,7 +15272,7 @@ function calculerKPIsDashboardComplet(bornesActivite, bornesTreso){
     var dateFacture = v.chiffrage.valideDirLe || v.chiffrage.soumisLe || v.entree || 0;
     if(dateFacture>=bornesTreso.deb && dateFacture<=bornesTreso.fin){
       var lignes = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim() && cl.valideDir===true;});
-      factureSurPeriode += lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
+      factureSurPeriode += Math.max(0, lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0) - montantPerte(v));   // v.38 PERTE
     }
     // Encaissement realise : base sur la date REELLE de chaque versement,
     // pas sur la date de la facture — un paiement recu maintenant pour
@@ -15266,6 +15377,7 @@ function calculerKPIsDashboardComplet(bornesActivite, bornesTreso){
   return {
     tresoParType:tresoParType, totalExposePeriode:totalExposePeriode,   // TRESORERIE PAR TYPE
     repartitionCA:repartitionCA, nbVehiculesTraites:Object.keys(vehiculesTraites).length,   // REPARTITION CA
+    pertesDepenses:pertesDepenses, pertesCA:pertesCA, pertesNb:pertesNb,   // v.38 PERTE
     caDevis:caDevis, achatDevis:achatDevis, caForfait:caForfait, achatForfait:achatForfait, caForfaitAncienCalcul:caForfaitAncienCalcul, caHorsForfait:caHorsForfait,
     caTotal:caTotal, achatTotal:achatTotal, margeDevis:margeDevis, margeForfait:margeForfait, margeTotal:margeTotal,
     tauxDevis:tauxDevis, tauxForfait:tauxForfait, tauxTotal:tauxTotal,
@@ -15338,6 +15450,16 @@ function pageFinancesDashboard(){
     {label:'Forfaits', value:tauxForfait!==null?tauxForfait.toFixed(1)+'%':'—'}
   ]);
   html += '</div>';
+
+  // v.38 PERTE : pertes sur impayes de la periode (mois de la facture)
+  if(K.pertesNb > 0){
+    html += '<div class="card" style="padding:12px 16px;margin:-8px 0 20px;background:#FCEBEB;border-color:#EEC4C4">'
+         + '<div class="fw7" style="color:#A32D2D;margin-bottom:6px">&#x1F4C9; Pertes sur impayes ('+K.pertesNb+' facture'+(K.pertesNb>1?'s':'')+')</div>'
+         + '<div style="display:flex;gap:24px;flex-wrap:wrap;font-size:13px">'
+         + '<div>Depenses passees en perte : <strong style="color:#A32D2D">'+fmtFCFA(K.pertesDepenses)+'</strong></div>'
+         + '<div>Chiffre d\'affaires retire : <strong style="color:#A32D2D">'+fmtFCFA(K.pertesCA)+'</strong></div></div>'
+         + '<div class="xs muted" style="margin-top:4px">Comptees au mois de la facture. Les depenses restent dans le cout des pieces ; le CA affiche ci-dessus est deja net de ces pertes. Detail : Facturation, filtre « Pertes ».</div></div>';
+  }
 
   // REPARTITION CA : Entreprise / Particulier / Assurance / TKM + vehicules traites (periode d'activite)
   (function(){
@@ -16494,6 +16616,7 @@ function collecterEncaissementsAttendus(){
     // cela (diagnostic, attente validation client, travaux...), il n'y
     // a rien a encaisser, meme si un chiffrage existe deja.
     if(LIV_ST.indexOf(v.status)<0) return;
+    if(estEnPerte(v)) return;   // v.38 PERTE : plus rien a encaisser
     var montantPaye = parseFloat(v.montantPaye)||0;
     var reste = montantFacture - montantPaye;
     if(reste<=0) return;
