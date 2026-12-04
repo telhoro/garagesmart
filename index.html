@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-03.43';
+var GOS_VERSION = '2026-12-04.45';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -2464,7 +2464,7 @@ var NAV = {
     {l:'Suivi',items:[{id:'stats_tech',e:'S',l:'Statistiques'},{id:'historique',e:'H',l:'Historique'},{id:'performance',e:'Pf',l:'Performance'}]}
   ],
   testeur:[{l:'Test',items:[{id:'dashboard',e:'D',l:'Tableau de bord'}]}],
-  achats:[{l:'Achats',items:[{id:'dashboard',e:'D',l:'Tableau de bord'},{id:'fournisseurs',e:'F',l:'Fournisseurs'},{id:'historique',e:'H',l:'Historique'}]},{l:'Stock',items:[{id:'stock',e:'St',l:'Gestion du stock'},{id:'forfaits_tkm',e:'FT',l:'Forfaits TKM'}]},{l:'RH',items:[{id:'presences',e:'Pr',l:'Presences'}]}]
+  achats:[{l:'Achats',items:[{id:'dashboard',e:'D',l:'Tableau de bord'},{id:'fournisseurs',e:'F',l:'Fournisseurs'},{id:'dettes_fournisseurs',e:'DF',l:'Dettes fournisseurs'},{id:'historique',e:'H',l:'Historique'}]},{l:'Stock',items:[{id:'stock',e:'St',l:'Gestion du stock'},{id:'forfaits_tkm',e:'FT',l:'Forfaits TKM'}]},{l:'RH',items:[{id:'presences',e:'Pr',l:'Presences'}]}]
 };
 
 var TITLES = {
@@ -28819,6 +28819,12 @@ function pageVuePortailClient(){
   html += '</select>';
   html += '<button class="btn btn-sm" onclick="navigate(\'clients\')">&larr; Retour</button></div></div>';
   if(!liste.length) html += '<div class="xs" style="margin-bottom:8px;color:#854F0B">Ce client n\'a pas encore de compte portail : apercu d\'une vue globale.</div>';
+  (function(){   // v.44 : ce qui est envoye au portail pour ce compte (dont sinistres)
+    var dg = diagnosticPortailCompte(vpCompteApercu());
+    html += '<div class="xs" style="margin-bottom:8px">Envoye au portail : <strong>'+dg.visibles+' dossier'+(dg.visibles>1?'s':'')+'</strong> ('+dg.vehicules+' vehicule'+(dg.vehicules>1?'s':'')+')'
+      + ' &middot; <strong style="color:'+(dg.sinistres?'#A32D2D':'#888')+'">'+dg.sinistres+' sinistre'+(dg.sinistres>1?'s':'')+'</strong> (dossiers assurance, onglet Parc auto &rsaquo; Sinistres)'
+      + (dg.horsDepartement ? ' &middot; <span style="color:#854F0B">'+dg.horsDepartement+' hors departement</span>' : '') + '</div>' + htmlSinistresNonRattaches(dg).replace('<div ', '<div class="xs" ');
+  })();
   html += '<iframe id="vpCadrePortail" data-client="' + escapeHtmlSimple(ref.nom) + '" data-compte="' + escapeHtmlSimple(String(_vpCompteChoisi)) + '" src="client-dashboard.html?apercu=1&amp;t=' + Date.now() + '" style="width:100%;height:calc(100vh - 170px);min-height:560px;border:1px solid #e3e1dc;border-radius:10px;background:#f5f4f1"></iframe>';
   return html;
 }
@@ -38168,6 +38174,8 @@ function pageAccesClients(){
       ? '<span style="color:#3B6D11;font-weight:600">'+dg.vehicules+' vehicule'+(dg.vehicules>1?'s':'')+'</span> · '+dg.visibles+' dossier'+(dg.visibles>1?'s':'')+(dg.enCours?' · <b>'+dg.enCours+' en cours</b>':'')
       : '<span style="color:#A32D2D;font-weight:600">&#x26A0; Aucun dossier</span>'+(dg.total? '' : '<div class="muted">aucun dossier au nom « '+c.clientNom+' »</div>'))
       + (dg.horsDepartement ? '<div style="color:#854F0B">'+dg.horsDepartement+' dossier(s) sans le departement « '+c.departement+' »</div>' : '')
+      + (dg.sinistres ? '<div style="color:#A32D2D">&#x1F6A8; '+dg.sinistres+' sinistre'+(dg.sinistres>1?'s':'')+' (dossiers assurance)</div>' : '')
+      + htmlSinistresNonRattaches(dg)
       + '</td>';
     // v.35 : choix par compte (ex. directeur oui, chef de departement non)
     html += '<td class="xs">'+(clientEstForfait(c.clientNom)
@@ -41397,13 +41405,30 @@ function dossierVisiblePortail(v, c){
   return true;
 }
 // Diagnostic affiche dans « Acces clients » : ce que le client voit vraiment
+function htmlSinistresNonRattaches(dg){
+  var n = Object.keys(dg.sinistresProches || {});
+  if(!n.length) return '';
+  return '<div style="color:#854F0B">&#x26A0; Dossiers assurance a un nom proche, NON envoyes : '
+    + n.map(function(x){ return '« '+escapeHtmlSimple(x)+' » ('+dg.sinistresProches[x]+')'; }).join(', ')
+    + ' — corrigez le nom du client sur ces dossiers</div>';
+}
 function diagnosticPortailCompte(c){
   var tous = vehicles.filter(function(v){ return v && prospectPublie(v) && hfNorm(v.client)===hfNorm(c.clientNom); });
   var vis = tous.filter(function(v){ return dossierVisiblePortail(v, c); });
   var enCours = vis.filter(function(v){ return LIV_ST.indexOf(v.status) < 0; }).length;
   var horsDep = c.departement ? tous.length - vis.length : 0;
   var immats = {}; vis.forEach(function(v){ immats[(v.immat||'').toUpperCase()] = 1; });
-  return {total:tous.length, visibles:vis.length, enCours:enCours, vehicules:Object.keys(immats).length, horsDepartement:horsDep};
+  // v.44 : dossiers assurance (= « Sinistres » sur le portail) envoyes, et ceux a un nom proche NON rattaches
+  var sinistres = vis.filter(estDossierAssurance).length;
+  var k = hfNorm(c.clientNom), kc = k.replace(/[^a-z0-9]/g, ''), proches = {};
+  if(kc.length >= 3) vehicles.forEach(function(v){
+    if(!v || v.isProspect || !estDossierAssurance(v)) return;
+    var n = hfNorm(v.client), nc = n.replace(/[^a-z0-9]/g, '');
+    if(!nc || n === k) return;
+    if(nc === kc || nc.indexOf(kc) >= 0 || kc.indexOf(nc) >= 0 && nc.length >= 3) proches[v.client] = (proches[v.client] || 0) + 1;
+  });
+  return {total:tous.length, visibles:vis.length, enCours:enCours, vehicules:Object.keys(immats).length, horsDepartement:horsDep,
+          sinistres:sinistres, sinistresProches:proches};
 }
 var GOS_PORTAIL = (function(){
   var CHAMPS = ['id','immat','marque','modele','annee','mec','km','status','entree','livraison','motif','nature','typeClient','montantPaye','departements','client','tel','vin','carburant','numeroFactureExterne','numeroSecondaire','factureDeposeeLe','isDevisCompl','parentId','ct_echeance','utilisateurNom','utilisateurTel','sinistre','assureur','dateSinistre'];   // v.43 : onglet Sinistres du portail (n° sinistre, assureur, date du sinistre ; jamais l'expert)   // v.35 : chauffeur / utilisateur du vehicule   // v.31 : ct_echeance (controle technique) manquait : le KPI du portail restait a 0
