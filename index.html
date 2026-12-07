@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-04.45';
+var GOS_VERSION = '2026-12-07.46';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -2443,7 +2443,7 @@ var NAV = {
   reception:[
     {l:'Principal',items:[{id:'dashboard',e:'D',l:'Tableau de bord'},{id:'historique',e:'H',l:'Historique'}]},
     {l:'Clients',items:[{id:'clients',e:'C',l:'Clients et vehicules'},{id:'messages_clients',e:'MC',l:'Messages clients'}]},
-    {l:'Suivi',items:[{id:'devis_differes',e:'DD',l:'Devis differes'}]},
+    {l:'Suivi',items:[{id:'devis_differes',e:'DD',l:'Devis differes'},{id:'tkm_regulariser',e:'TR',l:'TKM a regulariser'}]},
     {l:'Finances',items:[{id:'caisse',e:'Ca',l:'Caisse'}]},
     {l:'RH',items:[{id:'presences',e:'Pr',l:'Presences'}]}
   ],
@@ -2464,12 +2464,13 @@ var NAV = {
     {l:'Suivi',items:[{id:'stats_tech',e:'S',l:'Statistiques'},{id:'historique',e:'H',l:'Historique'},{id:'performance',e:'Pf',l:'Performance'}]}
   ],
   testeur:[{l:'Test',items:[{id:'dashboard',e:'D',l:'Tableau de bord'}]}],
-  achats:[{l:'Achats',items:[{id:'dashboard',e:'D',l:'Tableau de bord'},{id:'fournisseurs',e:'F',l:'Fournisseurs'},{id:'dettes_fournisseurs',e:'DF',l:'Dettes fournisseurs'},{id:'historique',e:'H',l:'Historique'}]},{l:'Stock',items:[{id:'stock',e:'St',l:'Gestion du stock'},{id:'forfaits_tkm',e:'FT',l:'Forfaits TKM'}]},{l:'RH',items:[{id:'presences',e:'Pr',l:'Presences'}]}]
+  achats:[{l:'Achats',items:[{id:'dashboard',e:'D',l:'Tableau de bord'},{id:'fournisseurs',e:'F',l:'Fournisseurs'},{id:'dettes_fournisseurs',e:'DF',l:'Dettes fournisseurs'},{id:'tkm_regulariser',e:'TR',l:'TKM a regulariser'},{id:'historique',e:'H',l:'Historique'}]},{l:'Stock',items:[{id:'stock',e:'St',l:'Gestion du stock'},{id:'forfaits_tkm',e:'FT',l:'Forfaits TKM'}]},{l:'RH',items:[{id:'presences',e:'Pr',l:'Presences'}]}]
 };
 
 var TITLES = {
   stock:'Gestion du stock',
   devis_differes:'Devis differes — a relancer',
+  tkm_regulariser:'Chiffrages TKM a regulariser',
   temps_morts:'Temps morts — ou le circuit bloque',
   travaux_prevoir:'Travaux a prevoir',
   dashboard:'Tableau de bord',sinistres:'Sinistres',clients:'Clients et vehicules',
@@ -3955,6 +3956,9 @@ function renderNav(){var cfg=NAV[currentRole]||NAV.direction,h='';cfg.forEach(fu
     if(item.id==='devis_differes'){
       var n = nbDevisDifferes();
       if(n>0) compteur = '<span class="badge b-amber" style="margin-left:auto;font-size:9px">'+n+'</span>';
+    } else if(item.id==='tkm_regulariser'){
+      var nr = vehiculesARegulariser().length;
+      if(nr>0) compteur = '<span class="badge b-red" style="margin-left:auto;font-size:9px">'+nr+'</span>';
     } else if(item.id==='travaux_prevoir'){
       var nt = vehicles.filter(function(v){ return !v.isProspect && v.travauxAPrevoir && v.travauxAPrevoir.length; }).length;
       if(nt>0) compteur = '<span class="badge b-amber" style="margin-left:auto;font-size:9px">'+nt+'</span>';
@@ -6382,6 +6386,7 @@ function renderPage(){
   else if(p==='forfaits_tkm') html=pageForfaitsTKM();
   else if(p==='travaux_prevoir') html=pageTravauxAPrevoir();
   else if(p==='devis_differes') html=pageDevisDifferes();
+  else if(p==='tkm_regulariser' && (r==='achats' || r==='direction')) html=pageRegularisationTkm();   // v.46
   else if(p==='temps_morts') html=pageTempsMorts();
   else if(p==='equipes') html=pageEquipes();
   else if(p==='stats_tech') html=pageStatsTech();
@@ -22082,39 +22087,121 @@ function obstaclesRaccourciTkm(v){
   }
   var lignesValides = v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim();});
   if(!lignesValides.length) return ['Aucune piece renseignee au chiffrage.'];
-  var obstacles = [];
+  // v.46 (07/12/2026) : le STOCK ne bloque plus jamais le raccourci TKM. Chaque piece est rattachee
+  // au meilleur article disponible (article du forfait, sinon piece equivalente trouvee par mots-cles
+  // et compatible avec le vehicule). Ce qui manque reellement est sorti quand meme du circuit et
+  // marque « a regulariser » pour les Achats (voir marquerRegularisationTkm).
+  _tkmRemplacements = [];
   lignesValides.forEach(function(cl){
-    var qteNeeded = parseInt(cl.qte,10)||1;
-    // Lien deja explicite vers un article de stock (le plus fiable)
-    if(cl.stockArticleId){
-      var article = stockArticleById(cl.stockArticleId);
-      if(!article){
-        obstacles.push(cl.piece+' : l\'article de stock lie est introuvable (supprime ou renomme).');
-        return;
-      }
-      var dispo = stockDispo(article);
-      if(dispo < qteNeeded){
-        obstacles.push(cl.piece+' : '+qteNeeded+' demande(s), '+dispo+' disponible(s) en stock.');
-      }
-      return;
-    }
-    // Sinon (piece juste tapee via l'autosuggestion catalogue, sans lien
-    // explicite) : rechercher un article correspondant par nom dans le
-    // stock reel.
-    var matches = stockArticlesPour(v, cl.piece);
-    if(!matches.length){
-      obstacles.push(cl.piece+' : aucun article correspondant dans le stock — la ligne du forfait n\'est liee a aucun article.');
-      return;
-    }
-    var dispoNom = stockDispo(matches[0]);
-    if(dispoNom < qteNeeded){
-      obstacles.push(cl.piece+' : '+qteNeeded+' demande(s), '+dispoNom+' disponible(s) en stock.');
-      return;
+    if(cl.differe) return;
+    var a = choisirArticleTkm(v, cl);
+    if(!a) return;
+    if(a.id !== cl.stockArticleId){
+      var ancien = cl.stockArticleId ? stockArticleById(cl.stockArticleId) : null;
+      cl.stockArticleIdForfait = cl.stockArticleIdForfait || cl.stockArticleId || '';
+      cl.stockArticleId = a.id;
+      if(parseFloat(a.prixAchat) > 0) cl.prixAchat = a.prixAchat;   // prix d'achat de l'article reellement utilise
+      var fTxt = String(htmlFournisseurStock(a) || '').replace(/<[^>]*>/g, '');
+      _tkmRemplacements.push(cl.piece + (ancien ? ' : ' + ancien.nom + ' (epuise) remplace par ' : ' : pris dans ') + a.nom + (fTxt && !/non renseign/i.test(fTxt) ? ' — ' + fTxt : ''));
     }
     cl.source = 'stock';
-    cl.stockArticleId = matches[0].id;
   });
-  return obstacles;
+  return [];   // v.46 : plus de motif de blocage lie au stock
+}
+
+// ── v.46 PIECES EQUIVALENTES ET REGULARISATION TKM ─────────────────────────────
+var _tkmRemplacements = [];
+var MOTS_VIDES_STK = ['a','de','du','des','la','le','les','l','d','pour','et','en','x','avec','sur','un','une','au','aux'];
+function _motStk(m){ return m.length > 3 ? m.replace(/s$/, '') : m; }   // plaquettes = plaquette
+// Mots-cles d'un libelle : sans accents, sans petits mots, sans la marque/modele du vehicule
+// (la compatibilite est verifiee a part). « Filtre a huile Suzuki » -> [filtre, huile]
+function _motsClesStk(libelle, v){
+  var exclus = {};
+  [v && v.marque, v && v.modele].forEach(function(x){ _normStk(x || '').replace(/[^a-z0-9 ]/g, ' ').split(' ').forEach(function(m){ if(m) exclus[_motStk(m)] = 1; }); });
+  return _normStk(libelle || '').replace(/[^a-z0-9 ]/g, ' ').split(' ')
+    .map(_motStk).filter(function(m){ return m && m.length > 1 && MOTS_VIDES_STK.indexOf(m) < 0 && !exclus[m]; });
+}
+function _texteArticleStk(a){
+  return (_normStk(a.nom) + ' ' + _normStk(a.reference) + ' ' + _normStk(a.marque) + ' ' + _normStk(a.modele)).replace(/[^a-z0-9 ]/g, ' ')
+    .split(' ').map(_motStk).join(' ');
+}
+// Meme piece : tous les mots-cles presents, et meme premier mot (« huile » ne prend jamais un « filtre a huile »)
+function _memePieceStk(a, mots, v){
+  if(!mots.length) return false;
+  var t = ' ' + _texteArticleStk(a) + ' ', tete = _motsClesStk(a.nom, v)[0];
+  if(tete && tete !== mots[0]) return false;
+  return mots.every(function(m){ return t.indexOf(m) >= 0; });
+}
+// Articles disponibles pouvant servir pour cette ligne : l'article du forfait d'abord, puis les
+// equivalents compatibles avec le vehicule (meme piece par mots-cles).
+function articlesEquivalentsTkm(v, cl){
+  var lie = cl.stockArticleId ? stockArticleById(cl.stockArticleId) : null;
+  var mots = _motsClesStk(cl.piece, v), motsLie = lie ? _motsClesStk(lie.nom, v) : [];
+  return STOCK.filter(function(a){
+    if(stockDispo(a) <= 0) return false;
+    if(lie && a.id === lie.id) return true;
+    return _stockCompatible(a, v) && (_memePieceStk(a, mots, v) || _memePieceStk(a, motsLie, v));
+  }).sort(function(a, b){
+    return ((lie && b.id === lie.id) ? 1 : 0) - ((lie && a.id === lie.id) ? 1 : 0) || _scoreStk(b, v) - _scoreStk(a, v) || stockDispo(b) - stockDispo(a);
+  });
+}
+// Un seul article par ligne : celui qui couvre toute la quantite, sinon celui qui en couvre le plus
+function choisirArticleTkm(v, cl){
+  var besoin = parseInt(cl.qte, 10) || 1, c = articlesEquivalentsTkm(v, cl);
+  if(!c.length) return null;
+  return c.find(function(a){ return stockDispo(a) >= besoin; }) || c.slice().sort(function(a, b){ return stockDispo(b) - stockDispo(a); })[0];
+}
+// Apres la sortie de stock du raccourci : ce qui n'a pas pu sortir du stock part quand meme et est
+// marque « a regulariser » (interne : jamais montre au client ni sur la facture). Stock partiel :
+// la ligne garde la quantite sortie, une ligne jumelle porte le reste a regulariser.
+function marquerRegularisationTkm(v){
+  var manques = [], ajouts = [];
+  if(!gosPeutEcrireStock()) return manques;   // poste sans droit sur le stock : rien n'a pu sortir, ne rien marquer a tort
+  (v.chiffrage && v.chiffrage.lignes || []).forEach(function(cl){
+    if(!(cl.piece || '').trim() || cl.differe || cl.aRegulariser) return;
+    var lieStock = cl.source === 'stock' && !!cl.stockArticleId;
+    var aAcheter = !lieStock && !cl.fournisseurId && parseFloat(cl.prixAchat) > 0;   // piece sans stock ni fournisseur (main-d'oeuvre exclue)
+    if(!lieStock && !aAcheter) return;
+    var demande = parseInt(cl.qte, 10) || 1, sorti = cl.stockSortie ? (parseInt(cl.stockSortieQte, 10) || 0) : 0;
+    if(sorti >= demande) return;
+    var manque = demande - sorti, info = {qte: manque, le: Date.now(), prixPrevu: parseFloat(cl.prixAchat) || 0};
+    if(sorti > 0){
+      cl.qte = sorti;
+      ajouts.push({libreId: 'cl_reg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), piece: cl.piece, qte: manque,
+        prixAchat: cl.prixAchat, prixVente: cl.prixVente, source: 'local', fournisseurId: '', fournisseur: '', stockArticleId: '',
+        paiement: 'cash', valideDir: true, aRegulariser: info});
+    } else {
+      cl.source = 'local'; cl.stockArticleId = ''; cl.fournisseurId = ''; cl.aRegulariser = info;
+    }
+    manques.push(cl.piece + ' x' + manque);
+  });
+  ajouts.forEach(function(l){ v.chiffrage.lignes.push(l); });
+  if(manques.length) v.chiffrageARegulariser = true;
+  return manques;
+}
+function lignesARegulariser(v){ return (v && v.chiffrage && v.chiffrage.lignes || []).filter(function(cl){ return cl.aRegulariser && (cl.piece || '').trim(); }); }
+function vehiculesARegulariser(){ return vehicles.filter(function(v){ return v && !v.isProspect && lignesARegulariser(v).length; }); }
+// Raccourci TKM commun aux deux points d'attribution (fiche detail et modale d'attribution)
+function appliquerRaccourciTkm(v, qui){
+  v.chiffrage.lignes.forEach(function(cl){ if((cl.piece||'').trim()) cl.valideDir = true; });
+  v.chiffrage.valide = true;
+  // CONFLITS VALIDATION : seule la Direction ecrit la « Validation Direction » ; un autre
+  // profil laisse un repere (sinon le serveur refuse et un conflit part chez la Direction)
+  if(currentRole === 'direction'){ v.chiffrage.valideDir = true; v.chiffrage.valideDirLe = Date.now(); }
+  else { v.chiffrage.valideAutoTkmLe = Date.now(); }
+  v.chiffrage.lignes.forEach(function(cl){ if(cl.valideDir) delete cl.stockAnnule; });
+  v.status = 'travaux_cours';   // avant la sortie de stock : la sortie suit le statut
+  reconcilierStockVehicule(v, {silencieux: true});
+  var manques = marquerRegularisationTkm(v);
+  v.piecesConfirmees = true;
+  v.circuitTkmRaccourci = true;
+  marquerJalonsTemps(v, 'travaux_cours');
+  if(_tkmRemplacements.length) ajouterCommentaireSysteme(v, '&#x1F501; Pieces equivalentes prises dans le stock : ' + _tkmRemplacements.join(' ; '), qui);
+  ajouterCommentaireSysteme(v, '&#x26A1; Circuit TKM raccourci — direct en travaux (diagnostic, chiffrage et validation financiere sautes)'
+    + (manques.length ? '. Hors stock, a regulariser par les Achats : ' + manques.join(', ') : ''), qui);
+  if(manques.length) afficherToastNotif('Circuit TKM raccourci', v.immat + ' part en travaux.<br>Hors stock : ' + manques.join(', ') + '<br>Les Achats regulariseront le chiffrage (fournisseur et prix).', 'alerte');
+  else afficherToastNotif('Circuit TKM raccourci', v.immat + ' est directement en travaux — pieces prises dans le stock.', 'ok');
+  return manques;
 }
 
 // Lecture booleenne de la meme regle — une seule implementation, pour que le
@@ -22143,19 +22230,8 @@ function validerAttribTech(){
     // circuit normal (achats pourra commander ce qui manque).
     var obstaclesTkmAttrib = obstaclesRaccourciTkm(v);
     if(v.tkm===true && !obstaclesTkmAttrib.length){
-      v.chiffrage.lignes.forEach(function(cl){ if((cl.piece||'').trim()) cl.valideDir = true; });
-      v.chiffrage.valide = true;
-      // CONFLITS VALIDATION : seule la Direction ecrit la « Validation Direction » ; un autre
-      // profil laisse un repere (sinon le serveur refuse et un conflit part chez la Direction)
-      if(currentRole === 'direction'){ v.chiffrage.valideDir = true; v.chiffrage.valideDirLe = Date.now(); }
-      else { v.chiffrage.valideAutoTkmLe = Date.now(); }
-      reserverStockVehicule(v);
-      v.status = 'travaux_cours';
-      v.piecesConfirmees = true;
-      v.circuitTkmRaccourci = true;
+      appliquerRaccourciTkm(v, currentUser ? currentUser.login : 'Chef atelier');   // v.46 : stock ou pas
       raccourciTkmApplique = true;
-      marquerJalonsTemps(v, 'travaux_cours');
-      ajouterCommentaireSysteme(v, '&#x26A1; Circuit TKM raccourci — pieces en stock, direct en travaux (diagnostic, chiffrage et validation financiere sautes)', currentUser ? currentUser.login : 'Chef atelier');
     } else {
       // Meme explication que depuis la fiche detail : le motif ne doit pas
       // dependre du chemin par lequel l'attribution a ete faite.
@@ -23749,6 +23825,7 @@ function renderChiffrageSection(v){
   }
 
   s += htmlBandeauStockDossier(v);   // STOCK VALIDATION : pieces sorties + Remettre en stock
+  s += htmlBandeauRegularisationTkm(v);   // v.46 : pieces TKM sorties hors stock
   if(!v.chiffrage) v.chiffrage = {lignes:[], valide:false, soumisLe:null};
   // Synchroniser les lignes du devis vers le chiffrage si pas encore fait
   d.lignes.filter(function(l){return (l.piece||'').trim();}).forEach(function(dl){
@@ -25952,6 +26029,144 @@ function ressortirStockDossier(vid){
   if(typeof openDetKeepEdit === 'function') openDetKeepEdit(vid);
 }
 // Bandeau du dossier (chiffrage), Direction / Achats
+// ── v.46 REGULARISATION DU CHIFFRAGE TKM (interne : jamais vers le client) ─────
+function htmlBandeauRegularisationTkm(v){
+  var l = lignesARegulariser(v);
+  if(!l.length || ['achats','direction'].indexOf(currentRole) < 0) return '';
+  return '<div style="background:#FFF4E5;border:1px solid #F0C98A;border-radius:7px;padding:8px 12px;margin-bottom:10px;font-size:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
+    + '<span style="color:#854F0B"><strong>&#x26A0; Chiffrage a regulariser</strong> — pieces parties hors stock (raccourci TKM) : '
+    + l.map(function(cl){ return escapeHtmlSimple(cl.piece) + ' x' + (cl.aRegulariser.qte || cl.qte); }).join(', ') + '. Indiquez le fournisseur et le prix reel.</span>'
+    + '<button class="btn btn-sm btn-primary" style="margin-left:auto" data-vid="' + v.id + '" onclick="ouvrirRegularisationTkmByEl(this)">Regulariser</button></div>';
+}
+function pageRegularisationTkm(){
+  var liste = vehiculesARegulariser().sort(function(a, b){ return (a.entree || 0) - (b.entree || 0); });
+  var html = '<div class="info-box" style="margin-bottom:14px">Vehicules TKM partis en travaux alors qu\'une piece du forfait manquait au stock. '
+    + 'Pour chaque piece, indiquez chez quel fournisseur elle a ete achetee et a quel prix (ou l\'article du stock finalement utilise). '
+    + 'La mention disparait des que tout est renseigne. Interne : rien n\'apparait chez le client ni sur la facture.</div>';
+  if(!liste.length) return html + '<div class="card"><div class="empty">&#x2714; Aucun chiffrage a regulariser.</div></div>';
+  html += '<div class="card"><div class="tw"><table><thead><tr><th>Vehicule</th><th>Client</th><th>Statut</th><th>Pieces a regulariser</th><th style="text-align:right">Prix d\'achat prevu</th><th></th></tr></thead><tbody>';
+  liste.forEach(function(v){
+    var l = lignesARegulariser(v), prevu = l.reduce(function(s, cl){ return s + (parseFloat(cl.prixAchat) || 0) * (parseInt(cl.qte, 10) || 1); }, 0);
+    html += '<tr><td><strong>' + escapeHtmlSimple(v.immat || '') + '</strong> <span class="xs muted">' + escapeHtmlSimple(((v.marque || '') + ' ' + (v.modele || '')).trim()) + '</span></td>'
+      + '<td class="xs">' + escapeHtmlSimple(v.client || '') + '</td>'
+      + '<td><span class="badge b-blue" style="font-size:10px">' + escapeHtmlSimple((STATUSES[v.status] || {}).l || v.status || '') + '</span></td>'
+      + '<td class="xs">' + l.map(function(cl){ return escapeHtmlSimple(cl.piece) + ' x' + cl.qte; }).join('<br>') + '</td>'
+      + '<td style="text-align:right;font-family:monospace">' + Math.round(prevu).toLocaleString('fr-FR', GOS_FMT0) + '</td>'
+      + '<td><div class="flex gap6"><button class="btn btn-sm btn-primary" data-vid="' + v.id + '" onclick="ouvrirRegularisationTkmByEl(this)">Regulariser</button>'
+      + '<button class="btn btn-sm" data-vid="' + v.id + '" onclick="openDetById(this)" title="Voir la fiche">&#x1F441;</button></div></td></tr>';
+  });
+  return html + '</tbody></table></div></div>';
+}
+var _regTkmVid = null, _regTkmChoix = {};
+function ouvrirRegularisationTkmByEl(btn){
+  if(['achats','direction'].indexOf(currentRole) < 0) return;
+  var v = vehicles.find(function(x){ return x.id === btn.getAttribute('data-vid'); }); if(!v) return;
+  _regTkmVid = v.id; _regTkmChoix = {};
+  lignesARegulariser(v).forEach(function(cl){ _regTkmChoix[cl.libreId || cl.devisId] = {mode: 'fourn', fournisseurId: '', prixAchat: parseFloat(cl.prixAchat) || '', paiement: 'cash', articleId: ''}; });
+  var m = document.getElementById('modalRegulTkm');
+  if(!m){ m = document.createElement('div'); m.id = 'modalRegulTkm'; m.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9000;align-items:center;justify-content:center;padding:20px'; document.body.appendChild(m); }
+  m.style.display = 'flex';
+  renderRegularisationTkm();
+}
+function _cleRegTkm(cl){ return cl.libreId || cl.devisId; }
+function renderRegularisationTkm(){
+  var v = vehicles.find(function(x){ return x.id === _regTkmVid; }), m = document.getElementById('modalRegulTkm'); if(!v || !m) return;
+  var fourn = FOURNISSEURS.filter(function(f){ return f.actif !== false; }).sort(function(a, b){ return String(a.nom).localeCompare(String(b.nom)); });
+  var h = '<div style="background:#fff;border-radius:12px;max-width:860px;width:100%;max-height:90vh;overflow:auto;padding:18px 20px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><div style="font-size:16px;font-weight:700">Regulariser le chiffrage — ' + escapeHtmlSimple(v.immat || '') + '</div>'
+    + '<button class="btn btn-sm" onclick="document.getElementById(\'modalRegulTkm\').style.display=\'none\'">X</button></div>'
+    + '<div class="xs muted" style="margin-bottom:12px">Pour chaque piece : le fournisseur chez qui elle a ete achetee et son prix d\'achat reel, ou l\'article du stock finalement utilise. Une piece laissee vide reste a regulariser.</div>';
+  lignesARegulariser(v).forEach(function(cl){
+    var k = _cleRegTkm(cl), c = _regTkmChoix[k] || {mode: 'fourn'};
+    h += '<div style="border:1px solid #e8e5e0;border-radius:8px;padding:10px 12px;margin-bottom:10px">'
+      + '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px"><strong>' + escapeHtmlSimple(cl.piece) + ' x' + cl.qte + '</strong>'
+      + '<span class="xs muted">Prix d\'achat prevu au forfait : ' + Math.round(parseFloat(cl.aRegulariser.prixPrevu) || 0).toLocaleString('fr-FR', GOS_FMT0) + ' F / unite</span></div>'
+      + '<div style="display:flex;gap:14px;margin:8px 0;font-size:12px">'
+      + '<label style="cursor:pointer"><input type="radio" name="rt_' + k + '" ' + (c.mode === 'fourn' ? 'checked' : '') + ' data-k="' + k + '" data-m="fourn" onchange="choixModeRegTkm(this)"> Achetee chez un fournisseur</label>'
+      + '<label style="cursor:pointer"><input type="radio" name="rt_' + k + '" ' + (c.mode === 'stock' ? 'checked' : '') + ' data-k="' + k + '" data-m="stock" onchange="choixModeRegTkm(this)"> Prise dans le stock</label></div>';
+    if(c.mode === 'fourn'){
+      h += '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select class="inp" style="width:auto;min-width:220px" data-k="' + k + '" data-f="fournisseurId" onchange="majChampRegTkm(this)"><option value="">-- Fournisseur --</option>'
+        + fourn.map(function(f){ return '<option value="' + f.id + '"' + (c.fournisseurId === f.id ? ' selected' : '') + '>' + escapeHtmlSimple(f.nom) + '</option>'; }).join('') + '</select>'
+        + '<input type="number" min="0" class="inp" style="width:140px" placeholder="Prix achat unitaire" value="' + (c.prixAchat === '' ? '' : c.prixAchat) + '" data-k="' + k + '" data-f="prixAchat" oninput="majChampRegTkm(this)">'
+        + '<select class="inp" style="width:auto" data-k="' + k + '" data-f="paiement" onchange="majChampRegTkm(this)"><option value="cash"' + (c.paiement !== 'credit' ? ' selected' : '') + '>Paye cash</option><option value="credit"' + (c.paiement === 'credit' ? ' selected' : '') + '>A credit (dette fournisseur)</option></select></div>';
+    } else {
+      var art = c.articleId ? stockArticleById(c.articleId) : null;
+      if(art) h += '<div style="font-size:12px"><span class="badge b-green">&#x2714; ' + escapeHtmlSimple(art.nom) + '</span> <span class="xs muted">' + escapeHtmlSimple(stockDestination(art)) + ' — reste ' + stockDispo(art) + '</span> '
+        + '<button class="btn btn-sm" style="font-size:10px" data-k="' + k + '" onclick="choisirArticleRegTkm(this)" data-aid="">Changer</button></div>';
+      else h += '<input class="inp" style="width:100%" placeholder="Rechercher dans le stock par mots-cles (ex. filtre habitacle)" data-k="' + k + '" oninput="rechercherStockRegTkm(this)" autocomplete="off">'
+        + '<div id="rtRes_' + k + '" style="margin-top:4px"></div>';
+    }
+    h += '</div>';
+  });
+  h += '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px"><button class="btn" onclick="document.getElementById(\'modalRegulTkm\').style.display=\'none\'">Annuler</button>'
+    + '<button class="btn btn-primary" onclick="enregistrerRegularisationTkm()">Enregistrer</button></div></div>';
+  m.innerHTML = h;
+}
+function choixModeRegTkm(r){ var c = _regTkmChoix[r.getAttribute('data-k')]; if(c){ c.mode = r.getAttribute('data-m'); renderRegularisationTkm(); } }
+function majChampRegTkm(el){ var c = _regTkmChoix[el.getAttribute('data-k')]; if(c) c[el.getAttribute('data-f')] = el.value; }
+function rechercherStockRegTkm(inp){
+  var k = inp.getAttribute('data-k'), res = document.getElementById('rtRes_' + k); if(!res) return;
+  var v = vehicles.find(function(x){ return x.id === _regTkmVid; }), q = _normStk(inp.value);
+  if(q.length < 2){ res.innerHTML = ''; return; }
+  var mots = _motsClesStk(inp.value, null);
+  var trouves = STOCK.filter(function(a){
+    if(stockDispo(a) <= 0) return false;
+    if(_correspondNomStk(a, q)) return true;
+    var t = ' ' + _texteArticleStk(a) + ' ';
+    return mots.length && mots.every(function(m){ return t.indexOf(m) >= 0; });
+  }).sort(function(a, b){ return (_stockCompatible(b, v) ? 1 : 0) - (_stockCompatible(a, v) ? 1 : 0) || stockDispo(b) - stockDispo(a); }).slice(0, 10);
+  res.innerHTML = trouves.length ? trouves.map(function(a){
+    return '<div style="padding:5px 8px;border:1px solid #eee;border-radius:5px;margin-bottom:3px;cursor:pointer;font-size:12px" data-k="' + k + '" data-aid="' + a.id + '" onclick="choisirArticleRegTkm(this)">'
+      + '<strong>' + escapeHtmlSimple(a.nom) + '</strong> <span class="xs muted">' + escapeHtmlSimple(stockDestination(a)) + '</span>'
+      + (_stockCompatible(a, v) ? '' : ' <span class="xs" style="color:#854F0B">(prevu pour un autre vehicule)</span>')
+      + ' <span style="color:#3B6D11;font-weight:700">Reste : ' + stockDispo(a) + '</span></div>';
+  }).join('') : '<span class="xs muted">Aucun article disponible pour ces mots-cles.</span>';
+}
+function choisirArticleRegTkm(el){ var c = _regTkmChoix[el.getAttribute('data-k')]; if(c){ c.articleId = el.getAttribute('data-aid') || ''; renderRegularisationTkm(); } }
+function enregistrerRegularisationTkm(){
+  if(['achats','direction'].indexOf(currentRole) < 0) return;
+  var v = vehicles.find(function(x){ return x.id === _regTkmVid; }); if(!v) return;
+  var qui = (currentUser && (currentUser.nom || currentUser.login)) || currentRole, faits = [], erreurs = [], depuisStock = [];
+  lignesARegulariser(v).forEach(function(cl){
+    var c = _regTkmChoix[_cleRegTkm(cl)]; if(!c) return;
+    if(c.mode === 'fourn'){
+      var pa = parseFloat(c.prixAchat);
+      if(!c.fournisseurId && !(pa > 0)) return;   // rien saisi : reste a regulariser
+      if(!c.fournisseurId || !(pa > 0)){ erreurs.push(cl.piece + ' : fournisseur et prix d\'achat obligatoires'); return; }
+      var f = FOURNISSEURS.find(function(x){ return x.id === c.fournisseurId; });
+      cl.fournisseurId = c.fournisseurId; cl.prixAchat = pa; cl.paiement = c.paiement === 'credit' ? 'credit' : 'cash'; cl.source = 'local';
+      cl.regularise = {le: Date.now(), par: qui, mode: 'fournisseur'}; delete cl.aRegulariser;
+      faits.push(cl.piece + ' x' + cl.qte + ' — ' + (f ? f.nom : 'fournisseur') + ', ' + Math.round(pa).toLocaleString('fr-FR', GOS_FMT0) + ' F/u' + (cl.paiement === 'credit' ? ' (credit)' : ''));
+    } else if(c.articleId){
+      var a = stockArticleById(c.articleId), q = parseInt(cl.qte, 10) || 1;
+      if(!a || stockDispo(a) < q){ erreurs.push(cl.piece + ' : stock insuffisant pour l\'article choisi'); return; }
+      cl.source = 'stock'; cl.stockArticleId = a.id; if(parseFloat(a.prixAchat) > 0) cl.prixAchat = a.prixAchat; cl.fournisseurId = '';
+      delete cl.stockAnnule; delete cl.stockIgnore;
+      depuisStock.push(cl);
+    }
+  });
+  if(depuisStock.length){
+    reconcilierStockVehicule(v, {force: true, silencieux: true});
+    depuisStock.forEach(function(cl){
+      var q = parseInt(cl.qte, 10) || 1;
+      if(cl.stockSortie && (parseInt(cl.stockSortieQte, 10) || 0) >= q){
+        cl.regularise = {le: Date.now(), par: qui, mode: 'stock'}; delete cl.aRegulariser;
+        var a = stockArticleById(cl.stockArticleId); faits.push(cl.piece + ' x' + q + ' — pris dans le stock (' + (a ? a.nom : '') + ')');
+      } else erreurs.push(cl.piece + ' : la sortie de stock n\'a pas pu se faire');
+    });
+  }
+  if(erreurs.length){ afficherToastNotif('Regularisation incomplete', erreurs.join('<br>'), 'alerte'); }
+  if(!faits.length){ if(!erreurs.length) afficherToastNotif('Regularisation', 'Rien a enregistrer : renseignez au moins une piece.', 'alerte'); return; }
+  var reste = lignesARegulariser(v).length;
+  if(!reste) delete v.chiffrageARegulariser;
+  ajouterCommentaireSysteme(v, '&#x2714; Chiffrage TKM ' + (reste ? 'partiellement ' : '') + 'regularise par ' + qui + ' : ' + faits.join(' ; '), qui);
+  marquerVehiculeModifie(v.id);
+  saveV();
+  if(!reste) document.getElementById('modalRegulTkm').style.display = 'none'; else renderRegularisationTkm();
+  afficherToastNotif('Chiffrage regularise', v.immat + (reste ? ' — encore ' + reste + ' piece(s) a regulariser.' : ' — plus rien a regulariser.'), reste ? 'alerte' : 'ok');
+  renderPage();
+}
+
 function htmlBandeauStockDossier(v){
   if(!v || !v.chiffrage || !v.chiffrage.lignes || ['direction','achats'].indexOf(currentRole) < 0) return '';
   var sorties = v.chiffrage.lignes.filter(function(cl){ return cl.stockSortie; });
@@ -31494,19 +31709,7 @@ function detAffecterEquipe(id){
     // et pas seulement la modale separee.
     var obstaclesTkm = obstaclesRaccourciTkm(v);
     if(v.tkm===true && !obstaclesTkm.length){
-      v.chiffrage.lignes.forEach(function(cl){ if((cl.piece||'').trim()) cl.valideDir = true; });
-      v.chiffrage.valide = true;
-      // CONFLITS VALIDATION : seule la Direction ecrit la « Validation Direction » ; un autre
-      // profil laisse un repere (sinon le serveur refuse et un conflit part chez la Direction)
-      if(currentRole === 'direction'){ v.chiffrage.valideDir = true; v.chiffrage.valideDirLe = Date.now(); }
-      else { v.chiffrage.valideAutoTkmLe = Date.now(); }
-      reserverStockVehicule(v);
-      v.status = 'travaux_cours';
-      v.piecesConfirmees = true;
-      v.circuitTkmRaccourci = true;
-      marquerJalonsTemps(v, 'travaux_cours');
-      ajouterCommentaireSysteme(v, '&#x26A1; Circuit TKM raccourci — pieces en stock, direct en travaux (diagnostic, chiffrage et validation financiere sautes)', currentUser ? currentUser.login : 'Chef atelier');
-      afficherToastNotif('Circuit TKM raccourci', v.immat+' est directement en travaux — pieces deja en stock.', 'ok');
+      appliquerRaccourciTkm(v, currentUser ? currentUser.login : 'Chef atelier');   // v.46 : stock ou pas
     } else {
       // Le dossier part en diagnostic : dire pourquoi. Sans ce message,
       // l'atelier constatait le detour sans savoir quelle piece le causait.

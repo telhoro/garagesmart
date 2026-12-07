@@ -819,6 +819,14 @@ function htmlBandeauSinistre(p){
   return '<div style="background:#FDF1F1;border:1px solid #EEC4C4;border-radius:7px;padding:7px 10px;margin:6px 0;font-size:12px;color:#A32D2D">'
     + '<strong>&#x1F6A8; Sinistre</strong> <span style="color:#666">(pris en charge par l\'assurance)</span>'+(t ? '<div style="color:#444;margin-top:2px">'+escapeHtml(t)+'</div>' : '')+'</div>';
 }
+// 07/12/2026 : une meme piece peut figurer sur deux lignes cote garage (organisation interne du
+// stock) : le client la voit une seule fois, quantites additionnees.
+function fusionnerLignesTravaux(t){
+  var res = [], idx = {};
+  t.forEach(function(l){ var k = String(l.piece||'').toLowerCase().trim()+'|'+(l.dc?1:0)+'|'+(l.prixVente===undefined?'':l.prixVente)+'|'+(l.remise||'');
+    if(idx[k] !== undefined) res[idx[k]].qte += (parseInt(l.qte)||1); else { idx[k] = res.length; res.push(Object.assign({}, l, {qte: parseInt(l.qte)||1})); } });
+  return res;
+}
 function travauxPassage(p, tous){
   var faits = [], reportes = [];
   var ajoute = function(d, dc){ ((d.chiffrage && d.chiffrage.lignes) || []).forEach(function(cl){
@@ -826,7 +834,7 @@ function travauxPassage(p, tous){
   ajoute(p, false);
   (tous || []).filter(function(d){ return d.isDevisCompl && d.parentId===p.id && DEV_DIFFERES.indexOf(d.status)<0; })
     .sort(function(a,b){ return (a.entree||0)-(b.entree||0); }).forEach(function(d){ ajoute(d, true); });
-  return {faits: faits, reportes: reportes};
+  return {faits: fusionnerLignesTravaux(faits), reportes: fusionnerLignesTravaux(reportes)};
 }
 function ouvrirHistoriqueVehicule(immat, pid){
   var g = regrouperParImmatriculation(mesVehicules).find(function(x){return x.immat===immat;});
@@ -1058,7 +1066,7 @@ function genRapportVehiculeHtml(v){
     h += '<div style="border:1px solid #EEC4C4;background:#FDF1F1;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:12px"><strong style="color:#A32D2D">SINISTRE</strong> — pris en charge par l\'assurance'+(ts ? '<div style="margin-top:2px">'+escapeHtml(ts)+'</div>' : '')+'</div>';
     if(((v.chiffrage&&v.chiffrage.lignes)||[]).some(function(l){ return (l.piece||'').trim() && !l.differe; })) h += '<div style="font-weight:700;font-size:12px;margin-bottom:4px">'+(v.isDevisCompl ? 'Travaux complementaires' : 'Descriptif des travaux '+(LIV_ST.indexOf(v.status)>=0 ? 'effectues' : 'prevus'))+'</div>';
   }
-  var lignes = ((v.chiffrage&&v.chiffrage.lignes)||[]).filter(function(l){ return (l.piece||'').trim() && !l.differe; });
+  var lignes = fusionnerLignesTravaux(((v.chiffrage&&v.chiffrage.lignes)||[]).filter(function(l){ return (l.piece||'').trim() && !l.differe; }));
   var td = 'padding:6px;border:1px solid #ddd';
   if(lignes.length && estF){
     h += '<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:#f0ede8"><th style="'+td+';text-align:left">Pièce / Désignation</th><th style="'+td+';text-align:center;width:80px">Qté</th></tr></thead><tbody>';
@@ -2206,7 +2214,7 @@ function renderParc(passages){
     + '<div class="kpi"><div class="kpi-lbl">Kilometrage moyen</div><div class="kpi-val">'+(kms.length ? fmtF(kms.reduce(function(s,x){ return s+x; },0)/kms.length)+' km' : '—')+'</div>'+sous('dernier releve au garage')+'</div>'
     + '<div class="kpi" style="cursor:pointer'+(SIN.enCours.length?';border-color:#E8A0A0;background:#FFF5F5':'')+'" onclick="PARC_FILTRE=\'sinistre\';renderDashboard()"><div class="kpi-lbl">&#x1F6A8; Vehicules sinistres &#x203A;</div>'
       + '<div class="kpi-val" style="color:'+(SIN.nbVehicules?'#A32D2D':'#3B6D11')+'">'+SIN.nbVehicules+'</div>'
-      + sous(SIN.enCours.length ? 'dont '+SIN.enCours.length+' actuellement au garage' : (SIN.nbVehicules ? 'aucun au garage aujourd\'hui' : 'aucun sinistre sur la periode'))+'</div>'
+      + sous((SIN.enCours.length ? 'dont '+SIN.enCours.length+' actuellement au garage' : (SIN.nbVehicules ? 'aucun au garage aujourd\'hui' : 'aucun sinistre sur la periode'))+(SIN.lignes.length ? ' &middot; '+SIN.lignes.length+' sinistre'+(SIN.lignes.length>1?'s':'')+' depuis le debut' : ''))+'</div>'
     + '<div class="kpi" style="cursor:pointer" onclick="PARC_FILTRE=\'sinistre\';renderDashboard()"><div class="kpi-lbl">Immobilisation moyenne sinistre</div>'
       + '<div class="kpi-val">'+(SIN.immobLivres===null ? '—' : SIN.immobLivres.toFixed(1).replace('.',',')+' j')+'</div>'
       + sous((SIN.livres.length ? SIN.livres.length+' sinistre'+(SIN.livres.length>1?'s':'')+' livre'+(SIN.livres.length>1?'s':'')+' sur la periode' : 'aucun sinistre livre sur la periode')
@@ -2237,15 +2245,15 @@ function calcSinistres(passages){
   passages.forEach(function(p){
     if(!estAssurance(p) || p.isDevisCompl || p.isProspect || DEV_DIFFERES.indexOf(p.status)>=0) return;
     var livre = LIV_ST.indexOf(p.status)>=0, l = livre ? (p.livraison || p.factureDeposeeLe || null) : null;
+    // 03/12/2026 : le tableau montre TOUS les sinistres (depuis le debut) ; les KPI suivent la periode choisie
     var dansP = !livre || (l && l>=b[0] && l<=b[1]) || (p.entree && p.entree>=b[0] && p.entree<=b[1]);
-    if(!dansP) return;
     var fin = livre ? l : now, duree = (p.entree && fin && fin>=p.entree) ? (fin-p.entree)/JOUR_MS : null;
-    lignes.push({p:p, cle:cleImmatP(p.immat), livre:livre, livraison:l, duree:duree, livrePeriode: !!(livre && l && l>=b[0] && l<=b[1])});
+    lignes.push({p:p, cle:cleImmatP(p.immat), livre:livre, livraison:l, duree:duree, dansPeriode: !!dansP, livrePeriode: !!(livre && l && l>=b[0] && l<=b[1])});
   });
   var moy = function(t){ t = t.filter(function(x){ return x!==null; }); return t.length ? t.reduce(function(s,x){ return s+x; },0)/t.length : null; };
-  var enCours = lignes.filter(function(x){ return !x.livre; }), livres = lignes.filter(function(x){ return x.livrePeriode; }), parImmat = {};
-  lignes.forEach(function(x){ parImmat[x.cle] = true; });
-  return {lignes:lignes, enCours:enCours, livres:livres, parImmat:parImmat, nbVehicules:Object.keys(parImmat).length,
+  var enCours = lignes.filter(function(x){ return !x.livre; }), livres = lignes.filter(function(x){ return x.livrePeriode; }), parImmat = {}, vehP = {};
+  lignes.forEach(function(x){ parImmat[x.cle] = true; if(x.dansPeriode) vehP[x.cle] = true; });
+  return {lignes:lignes, enCours:enCours, livres:livres, parImmat:parImmat, nbVehicules:Object.keys(vehP).length, nbVehiculesTotal:Object.keys(parImmat).length,
     immobLivres: moy(livres.map(function(x){ return x.duree; })), immobEnCours: moy(enCours.map(function(x){ return x.duree; }))};
 }
 function tableParcSinistres(SIN, avecDeps){
@@ -2262,13 +2270,13 @@ function tableParcSinistres(SIN, avecDeps){
   var h = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span style="font-size:12px;font-weight:600;color:#A32D2D">&#x1F6A8; Sinistres au garage : '+SIN.enCours.length+'</span>';
   Object.keys(st).sort(function(a,b){ return st[b]-st[a]; }).forEach(function(l){ h += '<span class="badge b-blue" style="font-size:10.5px">'+escapeHtml(l)+' : '+st[l]+'</span>'; });
   h += '<span style="margin-left:auto;font-size:11px;color:#999">Immobilisation moyenne : livres '+jours(SIN.immobLivres)+' &middot; en cours '+jours(SIN.immobEnCours)+'</span></div>';
-  DEV_TABLES.parc = {titre:'Vehicules sinistres — '+libellePeriode(), colonnes:['Immatriculation','Vehicule','Departement','Chauffeur','N° sinistre','Assureur','Date du sinistre','Entree au garage','Statut','Livraison','Immobilisation (j)'],
+  DEV_TABLES.parc = {titre:'Vehicules sinistres — tous les sinistres', colonnes:['Immatriculation','Vehicule','Departement','Chauffeur','N° sinistre','Assureur','Date du sinistre','Entree au garage','Statut','Livraison','Immobilisation (j)'],
     lignes: lignes.map(function(x){ var p = x.p; return [p.immat, ((p.marque||'')+' '+(p.modele||'')).trim(), (p.departements||[]).join(', '), p.utilisateurNom||'', p.sinistre||'', p.assureur||'', p.dateSinistre ? dt(new Date(p.dateSinistre).getTime()) : '', dt(p.entree), x.livre ? 'Livre' : labelPassage(p), x.livre ? dt(x.livraison) : 'Au garage', x.duree===null?'':Math.round(x.duree*10)/10]; }),
     totalLibelle: lignes.length+' sinistre'+(lignes.length>1?'s':'')+' — '+SIN.enCours.length+' au garage', colTotal:-1, total:0, documents:[], immats: lignes.map(function(x){ return x.p.immat; }), bons:[]};
   var th = function(c, l, a){ return thParc('s', c, l, a); };
   h += '<div style="overflow-x:auto"><table class="tab-dev"><thead><tr>'+th('immat','Vehicule')+(avecDeps?th('dep','Departement'):'')+th('chauffeur','Chauffeur')+th('sin','Sinistre / assureur')
     + th('dsin','Date du sinistre')+th('entree','Entree au garage')+th('statut','Statut')+th('livraison','Livraison')+th('duree','Immobilisation','right')+'<th></th></tr></thead><tbody>';
-  if(!lignes.length) h += '<tr><td colspan="10" class="empty">Aucun vehicule sinistre sur la periode.</td></tr>';
+  if(!lignes.length) h += '<tr><td colspan="10" class="empty">Aucun sinistre enregistre.</td></tr>';
   lignes.forEach(function(x){
     var p = x.p, im = String(p.immat||'').replace(/'/g,"\\'"), long = x.duree!==null && x.duree>30;
     h += '<tr'+(x.livre?'':' style="background:#FFFBF5"')+'><td style="min-width:150px"><strong>'+escapeHtml(p.immat)+'</strong> <span style="color:#888;font-size:12px">'+escapeHtml(((p.marque||'')+' '+(p.modele||'')).trim())+'</span></td>'
@@ -2282,7 +2290,7 @@ function tableParcSinistres(SIN, avecDeps){
       + '<td style="text-align:right;white-space:nowrap"><strong style="color:'+(long?'#A32D2D':(x.livre?'#2c2c2a':'#854F0B'))+'">'+jours(x.duree)+'</strong>'+(x.livre?'':'<div style="font-size:10px;color:#999">depuis l\'entree</div>')+'</td>'
       + '<td style="white-space:nowrap;text-align:right"><button class="btn-detail" title="Descriptif des travaux de ce sinistre" onclick="ouvrirHistoriqueVehicule(\''+im+'\',\''+String(p.id||'').replace(/'/g,'')+'\')">&#x1F527; Travaux</button></td></tr>';
   });
-  return h + '</tbody></table></div><div style="font-size:11px;color:#999;margin-top:6px">Sinistres pris en charge par l\'assurance : encore au garage, ou entres / livres sur la periode choisie. Immobilisation = de l\'entree au garage a la livraison (ou a aujourd\'hui). Plus de 30 jours en rouge.</div>';
+  return h + '</tbody></table></div><div style="font-size:11px;color:#999;margin-top:6px">Tous vos sinistres pris en charge par l\'assurance, depuis le debut (les indicateurs en haut suivent la periode choisie). Immobilisation = de l\'entree au garage a la livraison (ou a aujourd\'hui). Plus de 30 jours en rouge.</div>';
 }
 function tableParcVehicules(lignes, cv, lib){
   var t = PARC_TRI.v;
