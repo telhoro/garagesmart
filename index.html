@@ -32599,13 +32599,23 @@ function rechercherClientProspect(){
     }
   });
 
+  // v.47 : immatriculation comparee sans tirets ni espaces (« AA015 » trouve « AA-015-AB »)
+  var nImm = function(x){ return String(x||'').toLowerCase().replace(/[^a-z0-9]/g, ''); };
+  var qImm = nImm(q);
+  var immOk = function(v){ return qImm && nImm(v.immat).indexOf(qImm) >= 0; };
   var matches = Object.values(map).filter(function(c){
     if((c.nom||'').toLowerCase().indexOf(q)>=0) return true;
     if((c.tel||'').indexOf(q)>=0) return true;
     // Recherche par immatriculation dans les véhicules du client
-    if(c.vehs.some(function(v){ return (v.immat||'').toLowerCase().indexOf(q)>=0; })) return true;
+    if(c.vehs.some(immOk)) return true;
     return false;
-  }).slice(0,6);
+  }).map(function(c){
+    // v.47 : si la recherche trouve des immatriculations chez ce client, n'afficher QUE ces vehicules
+    // (« 015 » -> 9015JL01 seulement, pas les 85 vehicules de BNETD). Recherche par nom ou telephone :
+    // tous ses vehicules.
+    var vus = c.vehs.filter(immOk);
+    return vus.length ? Object.assign({}, c, {vehs: vus}) : c;
+  }).sort(function(a, b){ return (b.vehs.some(immOk) ? 1 : 0) - (a.vehs.some(immOk) ? 1 : 0); }).slice(0,6);
 
   if(!matches.length){
     el.innerHTML='<div style="padding:8px 12px;font-size:12px;color:#aaa">Aucun client trouvé</div>';
@@ -32620,8 +32630,8 @@ function rechercherClientProspect(){
       // Ligne par véhicule
       // Trier : véhicule matchant l'immat en premier
       var sortedVehs = c.vehs.slice().sort(function(a,b){
-        var aMatch = (a.immat||'').toLowerCase().indexOf(q)>=0 ? 0 : 1;
-        var bMatch = (b.immat||'').toLowerCase().indexOf(q)>=0 ? 0 : 1;
+        var aMatch = immOk(a) ? 0 : 1;
+        var bMatch = immOk(b) ? 0 : 1;
         return aMatch - bMatch;
       });
       // Client TKM : au moins un de ses vehicules deja connus est marque
@@ -32629,7 +32639,7 @@ function rechercherClientProspect(){
       // nouveau prospect aussi, quel que soit le vehicule choisi ici.
       var clientEstTkm = c.vehs.some(function(vv){return vv.tkm===true;});
       sortedVehs.forEach(function(v){
-        var immatMatch = (v.immat||'').toLowerCase().indexOf(q)>=0;
+        var immatMatch = immOk(v);
         h += '<div style="padding:8px 14px;cursor:pointer;border-bottom:1px solid #f0ede8;font-size:12px'+(immatMatch?';background:#EAF3DE':'')+'" '
           +'class="prospect-item" '
           +'onclick="selectionnerProspectComplet(this)" '
