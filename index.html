@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-07.46';
+var GOS_VERSION = '2026-12-08.47';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -32579,12 +32579,19 @@ function rechercherClientProspect(){
   if(!q || q.length < 2){ el.style.display='none'; el.innerHTML=''; return; }
 
   // Construire index clients → véhicules
+  // v.47 : regroupement par NOM de client (et non plus par telephone) : deux clients qui partagent
+  // un meme numero (contact commun, numero du garage...) melangeaient leurs vehicules — un vehicule
+  // de « md koua » apparaissait sous BNETD. Le telephone retenu est celui du dossier le plus recent.
   var map = {};
-  vehicles.forEach(function(v){
-    if(v.isDevisCompl || v.isProspect) return;
-    var key = (v.tel||'').trim() || v.client;
+  vehicles.slice().sort(function(a, b){ return (a.entree||0) - (b.entree||0); }).forEach(function(v){
+    if(v.isDevisCompl || v.isProspect || !(v.client||'').trim()) return;
+    var key = String(v.client).toLowerCase().replace(/\s+/g, ' ').trim();
     if(!map[key]){
       map[key] = {nom:v.client, tel:v.tel||'', email:v.email||'', typeClient:v.typeClient||'devis', entite:v.entite||'', vehs:[]};
+    } else {
+      if((v.tel||'').trim()) map[key].tel = v.tel;
+      if((v.email||'').trim()) map[key].email = v.email;
+      map[key].typeClient = v.typeClient || map[key].typeClient;
     }
     // Dédoublonner véhicules par immat
     if(!map[key].vehs.find(function(x){return x.immat===v.immat;})){
