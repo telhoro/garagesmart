@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-08.47';
+var GOS_VERSION = '2026-12-08.49';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -21358,6 +21358,26 @@ function supprimerForfaitTKMByEl(btn){
   );
 }
 
+// v.48 : recherche dans Travaux a prevoir (immatriculation, client, telephone, marque, piece).
+// Filtrage direct dans la page (pas de re-rendu : la saisie n'est pas interrompue).
+var tapRecherche = '';
+function _normTap(t){ return String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[-\s]+/g, ' '); }
+function _tapCorrespond(texte, q){
+  var mots = _normTap(q).trim().split(' ').filter(Boolean);
+  if(!mots.length) return true;
+  var t = _normTap(texte), tc = t.replace(/ /g, '');
+  return mots.every(function(m){ return t.indexOf(m) >= 0 || tc.indexOf(m) >= 0; });
+}
+function texteRechercheTap(v){
+  return [v.immat, (v.immat||'').replace(/[-\s]/g,''), v.client, v.tel, v.marque, v.modele].concat((v.travauxAPrevoir||[]).map(function(p){ return p.piece; })).join(' ');
+}
+function filtrerTravauxAPrevoir(q){
+  tapRecherche = q;
+  var n = 0, blocs = document.querySelectorAll('.tap-bloc');
+  Array.prototype.forEach.call(blocs, function(b){ var ok = _tapCorrespond(b.getAttribute('data-s'), q); b.style.display = ok ? '' : 'none'; if(ok) n++; });
+  var c = document.getElementById('tapCompte'); if(c) c.textContent = (q.trim() ? n + ' / ' + blocs.length : blocs.length);
+  var v = document.getElementById('tapAucun'); if(v) v.style.display = (q.trim() && !n) ? '' : 'none';
+}
 function pageTravauxAPrevoir(){
   // Regrouper par immatriculation (un seul dossier porteur par immat)
   var immats = {};
@@ -21390,7 +21410,10 @@ function pageTravauxAPrevoir(){
   html += '</div>';
 
   html += '<div class="card">';
-  html += '<div class="card-head"><span>&#x23F3; Travaux a prevoir</span><span class="badge b-amber">'+liste.length+'</span></div>';
+  var nVisibles = liste.filter(function(v){ return _tapCorrespond(texteRechercheTap(v), tapRecherche); }).length;
+  html += '<div class="card-head"><span>&#x23F3; Travaux a prevoir</span><span class="badge b-amber" id="tapCompte">'+(tapRecherche.trim() ? nVisibles+' / '+liste.length : liste.length)+'</span></div>';
+  if(liste.length) html += '<div style="padding:10px 16px;border-bottom:1px solid #f0ede8"><input class="inp" style="width:100%" placeholder="&#x1F50D; Rechercher : immatriculation, client, telephone, marque, piece..." value="'+escapeHtmlSimple(tapRecherche)+'" oninput="filtrerTravauxAPrevoir(this.value)" autocomplete="off"></div>'
+    + '<div id="tapAucun" class="empty" style="'+(tapRecherche.trim() && !nVisibles ? '' : 'display:none')+'">Aucun vehicule ne correspond a cette recherche.</div>';
   if(!liste.length){
     html += '<div class="empty">Aucun travail en attente. Les pieces non validees a la sortie d un vehicule apparaitront ici.</div>';
     html += '</div>';
@@ -21409,7 +21432,7 @@ function pageTravauxAPrevoir(){
         && !x.isProspect && LIV_ST.indexOf(x.status)<0;
     });
 
-    html += '<div style="padding:12px 16px;border-bottom:1px solid #f0ede8">';
+    html += '<div class="tap-bloc" data-s="'+escapeHtmlSimple(texteRechercheTap(v))+'" style="padding:12px 16px;border-bottom:1px solid #f0ede8'+(_tapCorrespond(texteRechercheTap(v), tapRecherche) ? '' : ';display:none')+'">';
     html += '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px">';
     html += '<div>';
     html += '<span class="fw7" style="font-size:14px">'+v.immat+'</span> ';
@@ -33307,6 +33330,8 @@ function _modalImpressionDoc(){
 // en page faussee se retrouvait dans le PDF/Word/Excel generes ensuite.
 function ouvrirModaleImpression(titre, htmlContenu){
   _modaleImpressionMode = null;   // v.20 : un rapport repositionne ce mode apres l'appel
+  _impDocCourant = _impDocAttente; _impDocAttente = null;   // v.49
+  try{ preparerBoutonConditionsPaiement(); }catch(e){}
   var t = document.getElementById('modalImpressionTitle');
   var m = document.getElementById('modalImpression');
   var frame = document.getElementById('modalImpressionFrame');
@@ -33697,6 +33722,148 @@ function genNumeroDoc(v, type){
 // decoule, pour que le pied tombe toujours juste sur ses propres lignes.
 // Rend une chaine vide quand le client n'a rien verse — le document est alors
 // exactement celui d'avant.
+// ── v.49 CONDITIONS DE PAIEMENT (08/12/2026) ─────────────────────────────────
+// Option du devis et de la facture, desactivee par defaut. Reglee depuis l'apercu d'impression
+// (bouton « Conditions de paiement ») : echeancier libre (pourcentages + moments), modes de paiement,
+// note. Memorisee sur le dossier ; un dossier qui n'a rien reprend le dernier reglage fait pour
+// le MEME client (coche ou decoche) — une fois activee pour un client, elle le reste.
+var _impDocAttente = null, _impDocCourant = null, _cpEdition = null;
+var CP_MOMENTS = ['à la commande', 'avant le début des travaux', 'au début des travaux', 'à la fin des travaux', 'à la livraison', 'à la réception de la facture', 'à 30 jours'];
+var CP_MODES = [{k: 'especes', l: 'espèces'}, {k: 'cheque', l: 'chèque'}, {k: 'virement', l: 'virement bancaire'}];
+function conditionsPaiementDefaut(){ return {actif: false, tranches: [{pct: 50, moment: 'à la commande'}, {pct: 50, moment: 'à la livraison'}], modes: ['especes', 'cheque', 'virement'], note: ''}; }
+function conditionsPaiementDossier(v){
+  if(v && v.conditionsPaiement) return JSON.parse(JSON.stringify(v.conditionsPaiement));
+  var k = hfNorm(v && v.client), dernier = null;
+  if(k) vehicles.forEach(function(x){
+    if(x && x !== v && x.conditionsPaiement && hfNorm(x.client) === k && (!dernier || (x.conditionsPaiement.le || 0) > (dernier.le || 0))) dernier = x.conditionsPaiement;
+  });
+  return dernier ? JSON.parse(JSON.stringify(dernier)) : conditionsPaiementDefaut();
+}
+function _cpMontants(tranches, total){
+  var res = [], cumul = 0;
+  tranches.forEach(function(t, i){
+    var m = (i === tranches.length - 1 && tranches.reduce(function(s, x){ return s + (parseFloat(x.pct) || 0); }, 0) === 100)
+      ? total - cumul : Math.round(total * (parseFloat(t.pct) || 0) / 100);
+    cumul += m; res.push(m);
+  });
+  return res;
+}
+function _cpModesTexte(modes){
+  var l = CP_MODES.filter(function(m){ return (modes || []).indexOf(m.k) >= 0; }).map(function(m){ return m.l; });
+  return l.length <= 1 ? (l[0] || '') : l.slice(0, -1).join(', ') + ' ou ' + l[l.length - 1];
+}
+function blocConditionsPaiement(v, total){
+  var c = conditionsPaiementDossier(v);
+  if(!c.actif) return '';
+  var esc = function(t){ return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+  var tr = (c.tranches || []).filter(function(t){ return parseFloat(t.pct) > 0; }), mt = _cpMontants(tr, total || 0), modes = _cpModesTexte(c.modes);
+  if(!tr.length && !modes && !(c.note || '').trim()) return '';
+  var h = '<div style="margin-top:16px;border:1px solid #bbb;padding:10px 14px;font-size:14px;line-height:1.6">'
+    + '<div style="font-weight:700;margin-bottom:4px">CONDITIONS DE PAIEMENT</div>';
+  tr.forEach(function(t, i){ h += '<div>– ' + (Math.round((parseFloat(t.pct) || 0) * 100) / 100).toLocaleString('fr-FR') + ' % ' + esc(t.moment || '') + (total ? ', soit <strong>' + mt[i].toLocaleString('fr-FR', GOS_FMT0) + ' FCFA</strong>' : '') + '</div>'; });
+  if(modes) h += '<div style="margin-top:4px">Mode de paiement : ' + modes + '.</div>';
+  if((c.note || '').trim()) h += '<div style="color:#555">' + esc(c.note.trim()) + '</div>';
+  return h + '</div>';
+}
+function preparerBoutonConditionsPaiement(){
+  var m = document.getElementById('modalImpression'); if(!m) return;
+  var barre = m.querySelector('.mhead > div'), b = document.getElementById('btnCondPaie');
+  if(barre && !b){
+    b = document.createElement('button'); b.id = 'btnCondPaie'; b.className = 'btn btn-sm';
+    b.innerHTML = '&#x1F4B3; Conditions de paiement'; b.title = 'Ajouter / modifier les conditions de paiement de ce document';
+    b.onclick = basculerPanneauConditionsPaiement;
+    barre.insertBefore(b, barre.firstChild);
+  }
+  if(b) b.style.display = _impDocCourant ? '' : 'none';
+  var p = document.getElementById('panneauCondPaie'); if(p) p.style.display = 'none';
+  majBoutonConditionsPaiement();
+}
+function majBoutonConditionsPaiement(){
+  var b = document.getElementById('btnCondPaie'); if(!b || !_impDocCourant) return;
+  var v = vehicles.find(function(x){ return x.id === _impDocCourant.vid; });
+  var actif = v && conditionsPaiementDossier(v).actif;
+  b.style.background = actif ? '#E6F1FB' : ''; b.style.color = actif ? '#185FA5' : ''; b.style.borderColor = actif ? '#85B7EB' : '';
+  b.innerHTML = '&#x1F4B3; Conditions de paiement' + (actif ? ' &#x2714;' : '');
+}
+function basculerPanneauConditionsPaiement(){
+  if(!_impDocCourant) return;
+  var v = vehicles.find(function(x){ return x.id === _impDocCourant.vid; }); if(!v) return;
+  var p = document.getElementById('panneauCondPaie');
+  if(!p){
+    p = document.createElement('div'); p.id = 'panneauCondPaie';
+    p.style.cssText = 'display:none;padding:14px 18px;background:#faf9f7;border-bottom:1px solid #e8e5e0';
+    var head = document.querySelector('#modalImpression .mhead'); head.parentNode.insertBefore(p, head.nextSibling);
+  }
+  if(p.style.display !== 'none'){ p.style.display = 'none'; return; }
+  _cpEdition = conditionsPaiementDossier(v);
+  p.style.display = ''; renderPanneauConditionsPaiement();
+}
+function _cpTotalDocument(v){
+  return ((v.chiffrage && v.chiffrage.lignes) || []).filter(function(l){ return (l.piece || '').trim() && !l.differe; }).reduce(function(s, l){ return s + montantChiffrageLigne(l); }, 0);
+}
+function renderPanneauConditionsPaiement(){
+  var p = document.getElementById('panneauCondPaie'), c = _cpEdition; if(!p || !c || !_impDocCourant) return;
+  var v = vehicles.find(function(x){ return x.id === _impDocCourant.vid; }); if(!v) return;
+  var total = _cpTotalDocument(v), mt = _cpMontants(c.tranches, total);
+  var somme = c.tranches.reduce(function(s, t){ return s + (parseFloat(t.pct) || 0); }, 0);
+  var h = '<label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;margin-bottom:10px;cursor:pointer"><input type="checkbox" ' + (c.actif ? 'checked' : '') + ' onchange="_cpEdition.actif=this.checked;renderPanneauConditionsPaiement()"> Afficher les conditions de paiement sur ce document</label>';
+  h += '<div style="' + (c.actif ? '' : 'opacity:.45;pointer-events:none') + '">';
+  h += '<div class="xs muted" style="margin-bottom:4px">Raccourcis</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">';
+  [[50, 50], [60, 40], [30, 70], [100]].forEach(function(r){ h += '<button class="btn btn-sm" style="font-size:11px" onclick="cpRaccourci(\'' + r.join(',') + '\')">' + (r.length === 1 ? '100 % à la livraison' : r.join(' / ')) + '</button>'; });
+  h += '</div><div class="xs muted" style="margin-bottom:4px">Echeancier (total du document : ' + total.toLocaleString('fr-FR', GOS_FMT0) + ' FCFA)</div>';
+  h += '<datalist id="cpMoments">' + CP_MOMENTS.map(function(m){ return '<option value="' + m + '">'; }).join('') + '</datalist>';
+  c.tranches.forEach(function(t, i){
+    h += '<div style="display:grid;grid-template-columns:90px minmax(0,1fr) 130px 30px;gap:6px;align-items:center;margin-bottom:5px">'
+      + '<div style="display:flex;align-items:center;gap:3px"><input type="number" min="0" max="100" step="1" class="inp" style="text-align:right" value="' + (t.pct === '' ? '' : t.pct) + '" oninput="cpMaj(' + i + ',\'pct\',this.value)"><span>%</span></div>'
+      + '<input class="inp" list="cpMoments" value="' + String(t.moment || '').replace(/"/g, '&quot;') + '" placeholder="à la commande, à la livraison..." oninput="cpMaj(' + i + ',\'moment\',this.value)">'
+      + '<span id="cpMt_' + i + '" style="text-align:right;font-family:monospace;font-size:12px;color:#666">' + mt[i].toLocaleString('fr-FR', GOS_FMT0) + ' F</span>'
+      + '<button class="btn btn-sm" style="padding:2px 6px;color:#A32D2D" title="Retirer cette tranche" onclick="cpRetirer(' + i + ')">&#x2715;</button></div>';
+  });
+  h += '<div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 10px"><button class="btn btn-sm" style="font-size:11px" onclick="cpAjouter()">+ Ajouter une tranche</button>'
+    + '<span id="cpSomme" style="font-size:12px;font-weight:700;color:' + (somme === 100 ? '#3B6D11' : '#A32D2D') + '">' + (somme === 100 ? '&#x2714; Total : 100 %' : '&#x26A0; Total : ' + somme + ' % (doit faire 100 %)') + '</span></div>';
+  h += '<div class="xs muted" style="margin-bottom:4px">Mode de paiement</div><div style="display:flex;gap:16px;flex-wrap:wrap;font-size:13px;margin-bottom:10px">';
+  CP_MODES.forEach(function(m){ h += '<label style="cursor:pointer"><input type="checkbox" ' + (c.modes.indexOf(m.k) >= 0 ? 'checked' : '') + ' onchange="cpMode(\'' + m.k + '\',this.checked)"> ' + m.l.charAt(0).toUpperCase() + m.l.slice(1) + '</label>'; });
+  h += '</div><div class="xs muted" style="margin-bottom:4px">Note (facultative)</div><input class="inp" style="width:100%;margin-bottom:10px" maxlength="200" placeholder="Validité du devis : 30 jours" value="' + String(c.note || '').replace(/"/g, '&quot;') + '" oninput="_cpEdition.note=this.value">';
+  h += '</div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="xs muted">Repris automatiquement sur les prochains devis et factures de ce client.</span>'
+    + '<div style="display:flex;gap:8px"><button class="btn btn-sm" onclick="document.getElementById(\'panneauCondPaie\').style.display=\'none\'">Annuler</button>'
+    + '<button class="btn btn-primary btn-sm" onclick="appliquerConditionsPaiement()">Appliquer</button></div></div>';
+  p.innerHTML = h;
+}
+function _cpMajTotaux(){
+  var v = _impDocCourant && vehicles.find(function(x){ return x.id === _impDocCourant.vid; }); if(!v) return;
+  var mt = _cpMontants(_cpEdition.tranches, _cpTotalDocument(v)), somme = _cpEdition.tranches.reduce(function(s, t){ return s + (parseFloat(t.pct) || 0); }, 0);
+  mt.forEach(function(m, i){ var e = document.getElementById('cpMt_' + i); if(e) e.textContent = m.toLocaleString('fr-FR', GOS_FMT0) + ' F'; });
+  var e = document.getElementById('cpSomme');
+  if(e){ e.style.color = somme === 100 ? '#3B6D11' : '#A32D2D'; e.innerHTML = somme === 100 ? '&#x2714; Total : 100 %' : '&#x26A0; Total : ' + (Math.round(somme * 100) / 100) + ' % (doit faire 100 %)'; }
+}
+function cpMaj(i, champ, val){ var t = _cpEdition.tranches[i]; if(!t) return; t[champ] = champ === 'pct' ? (val === '' ? '' : parseFloat(val)) : val; if(champ === 'pct') _cpMajTotaux(); }
+function cpAjouter(){ var somme = _cpEdition.tranches.reduce(function(s, t){ return s + (parseFloat(t.pct) || 0); }, 0); _cpEdition.tranches.push({pct: Math.max(0, 100 - somme), moment: ''}); renderPanneauConditionsPaiement(); }
+function cpRetirer(i){ _cpEdition.tranches.splice(i, 1); renderPanneauConditionsPaiement(); }
+function cpMode(k, on){ var i = _cpEdition.modes.indexOf(k); if(on && i < 0) _cpEdition.modes.push(k); if(!on && i >= 0) _cpEdition.modes.splice(i, 1); }
+function cpRaccourci(r){
+  var p = String(r).split(',').map(Number);
+  _cpEdition.tranches = p.length === 1 ? [{pct: 100, moment: 'à la livraison'}] : [{pct: p[0], moment: 'à la commande'}, {pct: p[1], moment: 'à la livraison'}];
+  renderPanneauConditionsPaiement();
+}
+function appliquerConditionsPaiement(){
+  if(!_impDocCourant || !_cpEdition) return;
+  var v = vehicles.find(function(x){ return x.id === _impDocCourant.vid; }); if(!v) return;
+  var c = _cpEdition;
+  c.tranches = c.tranches.filter(function(t){ return parseFloat(t.pct) > 0; }).map(function(t){ return {pct: Math.round(parseFloat(t.pct) * 100) / 100, moment: String(t.moment || '').trim().slice(0, 80)}; });
+  var somme = c.tranches.reduce(function(s, t){ return s + t.pct; }, 0);
+  if(c.actif){
+    if(!c.tranches.length && !c.modes.length && !(c.note || '').trim()){ afficherToastNotif('Conditions de paiement', 'Renseignez au moins une tranche, un mode de paiement ou une note.', 'alerte'); return; }
+    if(c.tranches.length && Math.abs(somme - 100) > 0.001){ afficherToastNotif('Conditions de paiement', 'Le total des tranches fait ' + somme + ' %. Il doit faire 100 %.', 'alerte'); return; }
+  }
+  v.conditionsPaiement = {actif: !!c.actif, tranches: c.tranches, modes: c.modes.slice(), note: String(c.note || '').trim().slice(0, 200), le: Date.now(),
+    par: (typeof currentUser !== 'undefined' && currentUser && (currentUser.nom || currentUser.login)) || currentRole};
+  try{ marquerVehiculeModifie(v.id); }catch(e){}
+  saveV();
+  var doc = _impDocCourant;
+  imprimerDocument(doc.vid, doc.type);   // apercu regenere avec (ou sans) le bloc
+  afficherToastNotif('Conditions de paiement', c.actif ? 'Ajoutees au document — reprises pour les prochains documents de ' + (v.client || 'ce client') + '.' : 'Retirees du document.', 'ok');
+}
+
 function blocAcompteDocument(v, totalDocument){
   var versements = (v && v.paiementsClient) || [];
   if(!versements.length) return '';
@@ -33923,8 +34090,11 @@ function imprimerDocument(vid, type){
     // Montant en lettres — celui du TOTAL, pas du net : c'est le montant de
     // la facture, l'acompte n'en est qu'une deduction au paiement.
     +'<div style="margin-top:16px;font-size:14px">'
-    +'Arrêté la présente facture à la somme de : <strong>'+totalLettres+'</strong>'
+    +(isFacture ? 'Arrêté la présente facture' : 'Arrêté le présent devis')+' à la somme de : <strong>'+totalLettres+'</strong>'
     +'</div>'
+
+    // v.49 : conditions de paiement (option, devis et facture)
+    + blocConditionsPaiement(v, total)
 
     // Signature
     +'<div style="text-align:right;margin-top:50px;margin-right:50px">'
@@ -33937,6 +34107,7 @@ function imprimerDocument(vid, type){
     +'</div></div>'
     +'<footer>CI -ABJ-2007-A6390 — 2345 ABJ 01 — 27 22 43 63 55 — 07 07 73 90 73</footer>';
 
+  _impDocAttente = {vid: v.id, type: type};   // v.49 : bouton « Conditions de paiement » de l'apercu
   ouvrirModaleImpression((isFacture?'Facture':'Devis')+' — '+v.immat, html);
 }
 
