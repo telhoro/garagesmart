@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-10.51';
+var GOS_VERSION = '2026-12-10.52';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -13203,7 +13203,9 @@ function htmlCellulesFactureDetail(d){
 
   if(d.acompte > 0){
     h += '<td class="xs"><span class="badge b-green" style="font-size:9px" title="Acompte verse par le client avant la facture">&#x1F4B5; Acompte '
-       + Math.round(d.acompte).toLocaleString('fr-FR', GOS_FMT0) + '</span></td>';
+       + Math.round(d.acompte).toLocaleString('fr-FR', GOS_FMT0) + '</span>'
+       + (d.statut !== 'perte' ? '<div style="margin-top:3px;font-weight:700;color:' + (d.resteARecouvrir > 0 ? '#A32D2D' : '#3B6D11') + '">' + (d.resteARecouvrir > 0 ? 'Reste a payer : ' + Math.round(d.resteARecouvrir).toLocaleString('fr-FR', GOS_FMT0) : '&#x2714; Solde') + '</div>' : '')
+       + '</td>';
   } else {
     h += '<td></td>';
   }
@@ -16458,8 +16460,21 @@ function collecterHistoriquePaiementsClients(){
   vehicles.forEach(function(v){
     if(!v.paiementsClient || !v.paiementsClient.length) return;
     var dateDepot = v.factureDeposeeLe || null;
+    // v.52 : nature de chaque versement — acompte, versement partiel, ou SOLDE (celui qui complete
+    // la facture), avec ce qui avait deja ete recu avant lui (acomptes compris)
+    var totalFact = montantFactureBrut(v), nature = {}, cumul = 0, acptCumul = 0;
+    v.paiementsClient.map(function(p, i){ return {p: p, i: i}; })
+      .sort(function(a, b){ return ((a.p.date || 0) - (b.p.date || 0)) || (a.i - b.i); })
+      .forEach(function(x){
+        var avant = cumul, acptAvant = acptCumul, m = parseFloat(x.p.montant) || 0;
+        cumul += m; if(x.p.acompte === true) acptCumul += m;
+        if(x.p.acompte === true) nature[x.i] = {genre: 'acompte'};
+        else if(totalFact > 0 && avant < totalFact && cumul >= totalFact) nature[x.i] = {genre: 'solde', facture: totalFact, avant: avant, acompteAvant: acptAvant};
+        else nature[x.i] = {genre: 'partiel', facture: totalFact, avant: avant, apres: cumul};
+      });
     v.paiementsClient.forEach(function(p, idx){
       historique.push({
+        nature: nature[idx] || null,
         type:'devis', client:v.client, vehId:v.id, immat:v.immat, marque:v.marque, modele:v.modele,
         datePaiement:p.date, montant:p.montant, note:p.note||'',
         dateDepot:dateDepot,
@@ -18323,7 +18338,7 @@ function histPaieLigneDetailClient(client, p){
   return [client,
           p.datePaiement ? new Date(p.datePaiement).toLocaleDateString('fr-FR') : '',
           histPaieRefFacture(p),
-          (p.type === 'forfait' ? 'Forfait' : 'Devis') + (p.acompte ? ' (acompte)' : ''),
+          (p.type === 'forfait' ? 'Forfait' : 'Devis') + (p.acompte ? ' (acompte)' : (p.nature && p.nature.genre === 'solde' ? ' (solde)' : (p.nature && p.nature.genre === 'partiel' && p.nature.facture > 0 ? ' (versement partiel)' : ''))),
           (p.delai === null || p.delai === undefined) ? '' : p.delai,
           p.note || '',
           Math.round(p.montant)];
@@ -18732,6 +18747,17 @@ function htmlTableauHistPaieClients(groupes){
         // dit pourquoi — sans lui, le vide ressemblait a une donnee manquante.
         if(p.acompte === true){
           refFacture += ' <span class="badge b-green" style="font-size:9px" title="Verse avant la facture : aucun delai de reglement ne s\'y applique">&#x1F4B5; Acompte</span>';
+        }
+        // v.52 : solde / versement partiel, et le calcul qui y mene
+        var nat = p.nature;
+        if(nat && nat.genre === 'solde'){
+          refFacture += ' <span class="badge" style="font-size:9px;background:#DCEBC9;color:#3B6D11" title="Versement qui solde la facture">&#x2714; Solde</span>';
+          if(nat.avant > 0) refFacture += '<div class="xs muted" style="margin-top:2px">Facture ' + Math.round(nat.facture).toLocaleString('fr-FR', GOS_FMT0)
+            + ' &minus; deja recu ' + Math.round(nat.avant).toLocaleString('fr-FR', GOS_FMT0) + (nat.acompteAvant > 0 ? (nat.acompteAvant >= nat.avant ? ' (acompte)' : ' (dont acompte ' + Math.round(nat.acompteAvant).toLocaleString('fr-FR', GOS_FMT0) + ')') : '')
+            + ' = solde ' + Math.round(nat.facture - nat.avant).toLocaleString('fr-FR', GOS_FMT0) + '</div>';
+        } else if(nat && nat.genre === 'partiel' && nat.facture > 0){
+          refFacture += ' <span class="badge b-amber" style="font-size:9px" title="La facture n\'est pas encore entierement reglee">Versement partiel</span>'
+            + '<div class="xs muted" style="margin-top:2px">Reste du apres ce versement : ' + Math.round(Math.max(0, nat.facture - nat.apres)).toLocaleString('fr-FR', GOS_FMT0) + '</div>';
         }
         var refKeyP = p.type==='forfait' ? refKeyFacture('forfait', (p.periodeKey||'')+'::'+p.client) : refKeyFacture('devis', p.vehId);
         var engLieP = trouverEngagementPourFacture(refKeyP);
