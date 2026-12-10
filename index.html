@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-08.49';
+var GOS_VERSION = '2026-12-10.50';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -4682,8 +4682,14 @@ function histMontantDirection(v){
   var m = ((v.chiffrage && v.chiffrage.lignes) || []).filter(function(l){ return (l.piece || '').trim() && !l.differe; })
     .reduce(function(s, l){ return s + (forfait ? (parseFloat(l.prixAchat) || 0) * (parseInt(l.qte) || 1) : montantChiffrageLigne(l)); }, 0);
   var lib = forfait ? 'Cout pieces (forfait)' : (v.isDevisCompl ? 'Devis compl.' : 'Devis');
+  var pay = '';   // v.50 : ce qui a ete regle / reste du (acompte compris)
+  if(!forfait && m > 0){
+    var recu = parseFloat(v.montantPaye) || 0;
+    if(recu >= m) pay = '<div class="xs" style="color:#3B6D11;font-weight:700">&#x2714; Paye</div>';
+    else if(recu > 0) pay = '<div class="xs" style="color:#A32D2D;font-weight:700;white-space:nowrap">Reste du : ' + fmtFCFA(m - recu) + '</div>';
+  }
   return '<div class="xs" style="margin-top:4px;white-space:nowrap;'+(m > 0 ? 'color:#185FA5;font-weight:700' : 'color:#aaa')+'">'
-    + lib + ' : ' + (m > 0 ? fmtFCFA(m) : 'non etabli') + '</div>';
+    + lib + ' : ' + (m > 0 ? fmtFCFA(m) : 'non etabli') + '</div>' + pay;
 }
 // HISTORIQUE TRI : une ligne du tableau Historique (commune aux groupes par etape et par entreprise)
 function histLigneHtml(v, triImmo){
@@ -6740,6 +6746,8 @@ function advance(id){
         v.status = 'dossier_cloture';
         v.stepStart = Date.now();
         marquerJalonsTemps(v, 'dossier_cloture');
+      } else if(next==='livre' || next==='facture_deposee'){
+        cloturerSiSolde(v);   // v.50 : deja entierement paye (acomptes) -> cloture
       }
       break;
     }
@@ -7201,7 +7209,7 @@ function livraisonStep(btn){
     if(v.typeClient === 'forfait' && !estDossierAssurance(v)){   // forfait : cloture directe, comme advance()
       v.status = 'dossier_cloture';
       marquerJalonsTemps(v, 'dossier_cloture');
-    }
+    } else cloturerSiSolde(v);   // v.50 : deja entierement paye -> cloture
   }
   if(next === 'facture_deposee'){
     noterLivreLe(v);
@@ -12326,6 +12334,40 @@ function htmlBoutonAcompte(v){
   return h;
 }
 
+// ── v.50 CLOTURE AUTOMATIQUE D'UN DOSSIER SOLDE (10/12/2026) ─────────────────
+// Un dossier devis livre (ou facture deposee) entierement paye — acompte compris — passe tout seul
+// en « Dossier cloture ». Annuler un versement le remet dans son etat precedent.
+function cloturerSiSolde(v, quand){
+  if(!v || v.isProspect || ['livre', 'facture_deposee'].indexOf(v.status) < 0) return false;
+  var total = montantFactureBrut(v), paye = parseFloat(v.montantPaye) || 0;
+  if(!(total > 0) || paye < total) return false;
+  quand = quand || Date.now();
+  var avant = v.status;
+  if(!v.factureDeposeeLe) v.factureDeposeeLe = quand;   // facture remise et reglee
+  if(!v.livreLe) v.livreLe = v.livraison || v.archiveDate || quand;   // jamais « maintenant » pour un ancien dossier
+  v.status = 'dossier_cloture';
+  v.stepStart = Date.now();
+  if(!v.archiveDate) v.archiveDate = quand;
+  v.paiementStatut = 'paye';
+  v.clotureAutoPaiement = {le: Date.now(), statutAvant: avant};
+  try{ marquerJalonsTemps(v, 'dossier_cloture'); }catch(e){}
+  ajouterCommentaireSysteme(v, '&#x1F512; Dossier cloture automatiquement : facture soldee (' + Math.round(paye).toLocaleString('fr-FR', GOS_FMT0) + ' FCFA recus'
+    + (acomptesRecus(v) > 0 ? ', dont ' + Math.round(acomptesRecus(v)).toLocaleString('fr-FR', GOS_FMT0) + ' FCFA d\'acompte' : '') + ').', 'Systeme', {financier: true});
+  return true;
+}
+// Ouverture (Direction) : dossiers deja soldes restes bloques en « Livre » / « Facture deposee »
+function migrerDossiersSoldes(){
+  if(!gosPeutMigrer()) return;
+  var n = 0;
+  vehicles.forEach(function(v){
+    if(!v || v.isProspect || ['livre', 'facture_deposee'].indexOf(v.status) < 0) return;
+    if(v.typeClient === 'forfait' && !estDossierAssurance(v)) return;
+    var dernier = (v.paiementsClient || []).reduce(function(d, p){ return Math.max(d, p.date || 0); }, 0) || v.paiementDate || 0;
+    if(cloturerSiSolde(v, dernier || undefined)){ marquerVehiculeModifie(v.id); n++; }
+  });
+  if(n){ saveV(); console.info('[GarageOS] ' + n + ' dossier(s) solde(s) cloture(s) automatiquement'); }
+}
+
 // Modale saisie paiement
 var paiementVid = null;
 // Vrai quand la modale est ouverte en mode acompte : le versement est alors
@@ -12362,7 +12404,11 @@ function ouvrirSaisiePaiement(btn){
   if(!v) return;
   paiementEstAcompte = false;
   var montantFacture = montantDevisDossier(v);
-  document.getElementById('paiementVehInfo').textContent = v.immat+' — '+v.client+' — Facture : '+montantFacture.toLocaleString('fr-FR', GOS_FMT0)+' FCFA';
+  // v.50 : la modale montre ce qui a deja ete recu (acompte compris) et le RESTE DU, pre-rempli plus bas
+  var recu = parseFloat(v.montantPaye)||0, acpt = acomptesRecus(v);
+  document.getElementById('paiementVehInfo').innerHTML = escapeHtmlSimple(v.immat+' — '+v.client)+'<br>Facture : '+montantFacture.toLocaleString('fr-FR', GOS_FMT0)+' FCFA'
+    + (recu > 0 ? ' &middot; Deja recu : '+Math.round(recu).toLocaleString('fr-FR', GOS_FMT0)+' FCFA'+(acpt > 0 ? ' (dont acompte '+Math.round(acpt).toLocaleString('fr-FR', GOS_FMT0)+')' : '')
+      + '<br><span style="color:#A32D2D">Reste du : '+Math.round(Math.max(0, montantFacture - recu)).toLocaleString('fr-FR', GOS_FMT0)+' FCFA</span>' : '');
   var titre = document.getElementById('paiementTitre');
   if(titre) titre.innerHTML = '&#x1F4B5; Enregistrer un paiement';
   // Préremplir avec le reste a payer (modifiable)
@@ -12441,6 +12487,12 @@ function validerPaiement(){
       currentUser ? currentUser.login : (currentRole||''), {financier: true});
     afficherToastNotif('Acompte enregistre', v.immat+' — '+Math.round(montant).toLocaleString('fr-FR', GOS_FMT0)
       +' FCFA. Reste a facturer : '+Math.round(Math.max(0, total - v.montantPaye)).toLocaleString('fr-FR', GOS_FMT0)+' FCFA.', 'ok');
+  }
+  // v.50 : facture soldee sur un vehicule livre -> dossier cloture
+  if(!paiementEstAcompte && cloturerSiSolde(v, versement.date)){
+    afficherToastNotif('Facture soldee', v.immat+' — dossier cloture automatiquement.', 'ok');
+  } else if(!paiementEstAcompte && v.montantPaye < total){
+    afficherToastNotif('Paiement enregistre', v.immat+' — reste du : '+Math.round(total - v.montantPaye).toLocaleString('fr-FR', GOS_FMT0)+' FCFA.', 'ok');
   }
   marquerVehiculeModifie(paiementVid);
   saveV();
@@ -16470,6 +16522,14 @@ function annulerPaiementClientByEl(btn){
     var lignes = v.chiffrage && v.chiffrage.lignes ? v.chiffrage.lignes.filter(function(cl){return (cl.piece||'').trim();}) : [];
     var total = lignes.reduce(function(s,cl){return s+montantChiffrageLigne(cl);},0);
     v.paiementStatut = v.montantPaye>=total ? 'paye' : (v.montantPaye>0 ? 'partiel' : null);
+    // v.50 : dossier cloture automatiquement au solde -> il revient dans son etat precedent
+    if(v.clotureAutoPaiement && v.status === 'dossier_cloture' && v.montantPaye < total){
+      v.status = v.clotureAutoPaiement.statutAvant || 'facture_deposee';
+      v.stepStart = Date.now();
+      delete v.clotureAutoPaiement;
+      ajouterCommentaireSysteme(v, '&#x21A9; Versement annule : dossier rouvert (' + ((STATUSES[v.status]||{}).l || v.status) + '), reste du ' + Math.round(total - v.montantPaye).toLocaleString('fr-FR', GOS_FMT0) + ' FCFA.', currentUser ? currentUser.login : 'Direction', {financier: true});
+    }
+    marquerVehiculeModifie(v.id);
     saveV();
   } else {
     var pk = btn.getAttribute('data-pk');
@@ -40972,7 +41032,7 @@ var GOS_SYNC = (function(){
       // paraissent absents. Une migration lancee a ce moment les recalcule et ecrase
       // la valeur du serveur. On attend donc les deux noeuds.
       if(raison !== 'transaction' && GOS_SYNC.estRecu('gos_fin_paiements') && GOS_SYNC.estRecu('gos_fin_validations')){
-        migrerFactureDeposeeLe(); migrerValideDirFacturesManuelles(); migrerForfaitsLivresBloques();
+        migrerFactureDeposeeLe(); migrerValideDirFacturesManuelles(); migrerForfaitsLivresBloques(); migrerDossiersSoldes();
       }
       rafraichir();
       showSyncStatus('sync');
