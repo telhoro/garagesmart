@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-10.52';
+var GOS_VERSION = '2026-12-11.53';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -5460,6 +5460,17 @@ function validerModifClient(){
         ajouterCommentaireSysteme(v, '\u270F Modification client (direction) : '+changes.join(', '), currentUser ? currentUser.login : 'Direction');
       }
     }
+  });
+
+  // v.53 : le marquage TKM vaut pour le CLIENT : il s'applique aussi a ses dossiers enregistres avec
+  // un autre numero de telephone (sinon ces dossiers restaient non TKM et faussaient le devis prospect)
+  var kNomTkm = String(newNom||'').toLowerCase().replace(/\s+/g, ' ').trim();
+  vehicles.forEach(function(v){
+    if(!v) return;
+    if(String(v.client||'').toLowerCase().replace(/\s+/g, ' ').trim() !== kNomTkm || (v.tkm === true) === newTkm) return;
+    ajouterCommentaireSysteme(v, '\u270F TKM : '+(v.tkm===true?'oui':'non')+' -> '+(newTkm?'oui':'non')+' (marquage du client)', currentUser ? currentUser.login : 'Direction');
+    v.tkm = newTkm;
+    try{ marquerVehiculeModifie(v.id); }catch(e){}
   });
 
   // Client cree "sans vehicule" : mettre a jour sa fiche directement,
@@ -32728,16 +32739,26 @@ function rechercherClientProspect(){
     if(v.isDevisCompl || v.isProspect || !(v.client||'').trim()) return;
     var key = String(v.client).toLowerCase().replace(/\s+/g, ' ').trim();
     if(!map[key]){
-      map[key] = {nom:v.client, tel:v.tel||'', email:v.email||'', typeClient:v.typeClient||'devis', entite:v.entite||'', vehs:[]};
+      map[key] = {nom:v.client, tel:v.tel||'', email:v.email||'', typeClient:v.typeClient||'devis', entite:v.entite||'', vehs:[], tkm:false};
     } else {
       if((v.tel||'').trim()) map[key].tel = v.tel;
       if((v.email||'').trim()) map[key].email = v.email;
       map[key].typeClient = v.typeClient || map[key].typeClient;
     }
-    // Dédoublonner véhicules par immat
-    if(!map[key].vehs.find(function(x){return x.immat===v.immat;})){
-      map[key].vehs.push({immat:v.immat, marque:v.marque||'', modele:v.modele||'', annee:v.annee||'', mec:v.mec||'', vin:v.vin||'', carburant:v.carburant||'', tkm: v.tkm===true});
-    }
+    // v.53 : client TKM si N'IMPORTE QUEL de ses dossiers est TKM. Avant, seul le PREMIER dossier
+    // de chaque vehicule comptait (doublons d'immatriculation ignores) : un vieux dossier non TKM
+    // masquait le marquage TKM fait ensuite -> le devis prospect partait sans TKM.
+    if(v.tkm === true) map[key].tkm = true;
+    // Dédoublonner véhicules par immat (les infos du dossier le plus recent l'emportent)
+    var deja = map[key].vehs.find(function(x){return x.immat===v.immat;});
+    var info = {immat:v.immat, marque:v.marque||'', modele:v.modele||'', annee:v.annee||'', mec:v.mec||'', vin:v.vin||'', carburant:v.carburant||'', tkm: v.tkm===true};
+    if(!deja) map[key].vehs.push(info);
+    else { var tk = deja.tkm || info.tkm; Object.keys(info).forEach(function(f){ if(info[f]) deja[f] = info[f]; }); deja.tkm = tk; }
+  });
+  // Fiches « client sans vehicule » marquees TKM
+  (typeof CLIENTS_SANS_VEHICULE !== 'undefined' ? CLIENTS_SANS_VEHICULE : []).forEach(function(f){
+    var k = String(f.nom||'').toLowerCase().replace(/\s+/g, ' ').trim();
+    if(k && map[k] && f.tkm === true) map[k].tkm = true;
   });
 
   // v.47 : immatriculation comparee sans tirets ni espaces (« AA015 » trouve « AA-015-AB »)
@@ -32778,7 +32799,7 @@ function rechercherClientProspect(){
       // Client TKM : au moins un de ses vehicules deja connus est marque
       // TKM dans Clients et vehicules — traite comme client TKM pour ce
       // nouveau prospect aussi, quel que soit le vehicule choisi ici.
-      var clientEstTkm = c.vehs.some(function(vv){return vv.tkm===true;});
+      var clientEstTkm = c.tkm === true || c.vehs.some(function(vv){return vv.tkm===true;});   // v.53 : tous ses dossiers
       sortedVehs.forEach(function(v){
         var immatMatch = immOk(v);
         h += '<div style="padding:8px 14px;cursor:pointer;border-bottom:1px solid #f0ede8;font-size:12px'+(immatMatch?';background:#EAF3DE':'')+'" '
