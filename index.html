@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-11.53';
+var GOS_VERSION = '2026-12-18.55';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -3589,7 +3589,9 @@ var HF_RE = /[\s\-\u2013_]*\(?\s*hors[\s\-_]*forfait\s*\)?/i;
 function hfNorm(n){ return String(n || '').replace(HF_RE, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 function clientEstForfait(nom){
   var k = hfNorm(nom); if(!k) return false;
-  if(vehicles.some(function(x){ return x && !x.isProspect && x.typeClient === 'forfait' && !estDossierAssurance(x) && hfNorm(x.proprietaireVehicule || x.client) === k; })) return true;
+  if(vehicles.some(function(x){ return x && !x.isProspect && x.typeClient === 'forfait' && !x.forfaitClos && !estDossierAssurance(x) && hfNorm(x.proprietaireVehicule || x.client) === k; })) return true;
+  // v.54 : forfait termine (historique marque forfaitClos) -> ce n'est plus un client forfait
+  if(vehicles.some(function(x){ return x && x.forfaitClos && hfNorm(x.proprietaireVehicule || x.client) === k; })) return false;
   return typeof FORFAIT_FACTURES !== 'undefined' && FORFAIT_FACTURES.some(function(f){ return hfNorm(f.client) === k; });
 }
 // PAYEUR (10/11/2026) : un dossier ASSURANCE est facture a l'ASSUREUR (champ « assureur »), meme
@@ -3758,6 +3760,103 @@ function chefDeEquipe(nomEquipe){
   return c ? c.nom : null;
 }
 // Retourne l'equipe d'un technicien (via son nom)
+// ── v.55 CHANGER DE TECHNICIEN EN COURS DE DOSSIER (18/12/2026) ─────────────
+// Le chef d'atelier (ou la Direction) passe un dossier en diagnostic ou en travaux a un autre
+// technicien. Le temps deja passe par le precedent est enregistre dans v.relaisTech
+// [{tech, equipe, phase:'diag'|'travaux', debut, fin, le, par, motif}] et lui reste compte dans
+// les performances ; le nouveau technicien est compte a partir du relais.
+var STATUTS_RELAIS_DIAG = ['attente_diag', 'diag_en_cours'];
+var STATUTS_RELAIS_TRAVAUX = ['travaux_attente', 'travaux_cours'];
+function phaseRelais(v){
+  if(!v) return null;
+  if(STATUTS_RELAIS_DIAG.indexOf(v.status) >= 0) return 'diag';
+  if(STATUTS_RELAIS_TRAVAUX.indexOf(v.status) >= 0) return 'travaux';
+  return null;
+}
+function peutChangerTechnicien(v){
+  return !!(v && v.technicien && phaseRelais(v) && (currentRole === 'chef_atelier' || currentRole === 'direction'));
+}
+// Debut du temps du technicien ACTUEL sur une phase : fin du dernier relais de cette phase,
+// sinon debut reel de la phase (debutDiag / debutTravaux)
+function debutPhaseTechActuel(v, phase){
+  var dern = (v.relaisTech || []).filter(function(r){ return r.phase === phase && r.fin; }).reduce(function(m, r){ return Math.max(m, r.fin); }, 0);
+  var debutPhase = phase === 'diag' ? v.debutDiag : v.debutTravaux;
+  return dern || debutPhase || null;
+}
+// Periodes ou chaque technicien tenait le dossier : chaque relais clot la periode du precedent
+function periodesTechDossier(v){
+  var res = [], debut = -Infinity;
+  (v.relaisTech || []).slice().sort(function(a, b){ return a.le - b.le; }).forEach(function(r){ res.push({tech: r.tech, debut: debut, fin: r.le}); debut = r.le; });
+  if(v.technicien) res.push({tech: v.technicien, debut: debut, fin: Infinity});
+  return res;
+}
+// Temps (ms) passe par « nom » sur une phase TERMINEE (diag : debutDiag->finDiag, travaux :
+// debutTravaux->finTravaux) = chevauchement de ses periodes avec la phase. Sans relais : toute la phase.
+function tempsTechPhase(v, nom, phase){
+  var d = phase === 'diag' ? v.debutDiag : v.debutTravaux, f = phase === 'diag' ? v.finDiag : v.finTravaux;
+  if(!d || !f || f <= d) return 0;
+  return periodesTechDossier(v).filter(function(p){ return p.tech === nom; })
+    .reduce(function(t, p){ var a = Math.max(d, p.debut), b = Math.min(f, p.fin); return t + (b > a ? b - a : 0); }, 0);
+}
+function aTravailleSurDossier(v, nom){ return v.technicien === nom || (v.relaisTech || []).some(function(r){ return r.tech === nom; }); }
+function htmlRelaisTechniciens(v){
+  var r = v.relaisTech || [];
+  if(!r.length) return '';
+  var dur = function(ms){ var m = Math.round(ms / 60000); return m >= 60 ? Math.floor(m / 60) + 'h ' + ('0' + (m % 60)).slice(-2) + 'm' : m + ' min'; };
+  return '<div class="xs" style="background:#F5F8FC;border:1px solid #DCE8F5;border-radius:7px;padding:6px 10px;margin:4px 0 8px">'
+    + '<strong style="color:#185FA5">&#x1F504; Relais de techniciens</strong>'
+    + r.map(function(x){ return '<div style="margin-top:2px">' + escapeHtmlSimple(x.tech) + ' — ' + (x.phase === 'diag' ? 'diagnostic' : 'travaux')
+      + (x.debut && x.fin > x.debut ? ' : <strong>' + dur(x.fin - x.debut) + '</strong>' : ' : pas encore commence')
+      + ' <span class="muted">(passe a ' + escapeHtmlSimple(x.vers || '') + ' le ' + new Date(x.le).toLocaleString('fr-FR', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}) + (x.motif ? ' — ' + escapeHtmlSimple(x.motif) : '') + ')</span></div>'; }).join('')
+    + '</div>';
+}
+var _relaisVid = null;
+function ouvrirChangerTechnicien(btn){
+  var v = vehicles.find(function(x){ return x.id === btn.getAttribute('data-vid'); });
+  if(!peutChangerTechnicien(v)) return;
+  _relaisVid = v.id;
+  var phase = phaseRelais(v), deb = debutPhaseTechActuel(v, phase), enCours = (phase === 'diag' ? v.status === 'diag_en_cours' : v.status === 'travaux_cours') && deb;
+  var techs = PERSONNEL.filter(function(p){ return (p.role === 'technicien' || p.role === 'chef_equipe') && p.nom !== v.technicien && p.actif !== false; })
+    .sort(function(a, b){ return String(a.equipe || '').localeCompare(String(b.equipe || '')) || String(a.nom).localeCompare(String(b.nom)); });
+  var m = document.getElementById('modalRelaisTech');
+  if(!m){ m = document.createElement('div'); m.id = 'modalRelaisTech'; m.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9000;align-items:center;justify-content:center;padding:20px'; document.body.appendChild(m); }
+  var mins = enCours ? Math.max(0, Math.round((Date.now() - deb) / 60000)) : 0;
+  m.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:480px;width:100%;padding:18px 20px">'
+    + '<div style="font-size:16px;font-weight:700;margin-bottom:10px">&#x1F504; Changer de technicien — ' + escapeHtmlSimple(v.immat || '') + '</div>'
+    + '<div style="font-size:13px;margin-bottom:10px">Technicien actuel : <strong>' + escapeHtmlSimple(v.technicien) + '</strong> (' + (phase === 'diag' ? 'diagnostic' : 'travaux') + ')<br>'
+    + (enCours ? '<span style="color:#3B6D11">Temps deja passe : <strong>' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + ('0' + (mins % 60)).slice(-2) + 'm' : mins + ' min') + '</strong> — il reste compte a ' + escapeHtmlSimple(v.technicien) + '.</span>'
+      : '<span class="muted">' + (phase === 'diag' ? 'Le diagnostic' : 'Les travaux') + ' n\'ont pas encore commence : aucun temps a reporter.</span>') + '</div>'
+    + '<label class="xs" style="font-weight:600">Nouveau technicien</label><select id="relaisTechSelect" class="inp" style="width:100%;margin:4px 0 10px"><option value="">-- Choisir --</option>'
+    + techs.map(function(p){ return '<option value="' + escapeHtmlSimple(p.nom) + '">' + escapeHtmlSimple(p.nom) + (p.equipe ? ' (' + escapeHtmlSimple(p.equipe) + ')' : '') + (p.role === 'chef_equipe' ? ' [Chef]' : '') + '</option>'; }).join('') + '</select>'
+    + '<label class="xs" style="font-weight:600">Motif (facultatif)</label><input id="relaisTechMotif" class="inp" style="width:100%;margin:4px 0 14px" maxlength="150" placeholder="ex. absence, specialite electricite...">'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="document.getElementById(\'modalRelaisTech\').style.display=\'none\'">Annuler</button>'
+    + '<button class="btn btn-primary" onclick="validerChangerTechnicien()">Changer de technicien</button></div></div>';
+  m.style.display = 'flex';
+}
+function validerChangerTechnicien(){
+  var v = vehicles.find(function(x){ return x.id === _relaisVid; });
+  if(!peutChangerTechnicien(v)) return;
+  var nouveau = document.getElementById('relaisTechSelect').value, motif = (document.getElementById('relaisTechMotif').value || '').trim().slice(0, 150);
+  if(!nouveau){ afficherToastNotif('Changer de technicien', 'Choisissez le nouveau technicien.', 'alerte'); return; }
+  var phase = phaseRelais(v), ancien = v.technicien, maintenant = Date.now();
+  var enCours = phase === 'diag' ? v.status === 'diag_en_cours' : v.status === 'travaux_cours';
+  var deb = enCours ? debutPhaseTechActuel(v, phase) : null;
+  var qui = (currentUser && (currentUser.nom || currentUser.login)) || currentRole;
+  v.relaisTech = (v.relaisTech || []).concat([{tech: ancien, equipe: v.equipe_affectee || equipeDuTech(ancien) || '', phase: phase,
+    debut: deb || null, fin: deb ? maintenant : null, le: maintenant, par: qui, motif: motif, vers: nouveau}]);
+  v.technicien = nouveau;
+  var eq = equipeDuTech(nouveau); if(eq) v.equipe_affectee = eq;
+  var mins = deb ? Math.round((maintenant - deb) / 60000) : 0;
+  ajouterCommentaireSysteme(v, '&#x1F504; Technicien change par ' + qui + ' : ' + ancien + ' &rarr; ' + nouveau + ' (' + (phase === 'diag' ? 'diagnostic' : 'travaux') + ')'
+    + (deb ? ' — ' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + ('0' + (mins % 60)).slice(-2) + 'm' : mins + ' min') + ' comptes a ' + ancien : '') + (motif ? ' — motif : ' + motif : ''), qui);
+  try{ marquerVehiculeModifie(v.id); }catch(e){}
+  saveV();
+  document.getElementById('modalRelaisTech').style.display = 'none';
+  afficherToastNotif('Technicien change', v.immat + ' : ' + nouveau + ' reprend le dossier.', 'ok');
+  try{ if(detCurrentVid === v.id) openDetKeepEdit(v.id); }catch(e){}
+  renderPage();
+}
+
 function equipeDuTech(nomTech){
   if(!nomTech) return null;
   var p = PERSONNEL.find(function(x){return x.nom===nomTech;});
@@ -4133,6 +4232,9 @@ function getPerfEntites(){
   }).map(function(p){ return p.nom; });
 }
 
+function getPerfVehiculesAvecRelais(nom){
+  return vehicles.filter(function(v){ return !v.isProspect && aTravailleSurDossier(v, nom); });
+}
 function getPerfVehicles(nom){
   var isEquipe = EQUIPES.indexOf(nom) >= 0;
   if(isEquipe){
@@ -4350,12 +4452,15 @@ function pagePerformance(){
     '&#x1F527; Tps moy. travaux',
     entites,
     function(nom, raw){
-      var vlist = getPerfVehicles(nom).filter(function(v){
+      // v.55 : un technicien est compte pour SON temps, relais compris (dossier passe a un autre)
+      var estEq = EQUIPES.indexOf(nom) >= 0;
+      var base = estEq ? getPerfVehicles(nom) : getPerfVehiculesAvecRelais(nom);
+      var vlist = base.filter(function(v){
         return v.debutTravaux && v.finTravaux && v.finTravaux>v.debutTravaux
-          && perfPeriodFilter(v, v.finTravaux);
+          && perfPeriodFilter(v, v.finTravaux) && (estEq || tempsTechPhase(v, nom, 'travaux') > 0);
       });
       if(!vlist.length) return raw ? null : '—';
-      var moy = vlist.reduce(function(s,v){return s+(v.finTravaux-v.debutTravaux)/3600000;},0)/vlist.length;
+      var moy = vlist.reduce(function(s,v){return s+(estEq ? (v.finTravaux-v.debutTravaux) : tempsTechPhase(v, nom, 'travaux'))/3600000;},0)/vlist.length;
       return raw ? moy : fmtDuree(moy);
     },
     false, 'traites'
@@ -4367,11 +4472,13 @@ function pagePerformance(){
     entites,
     function(nom, raw){
       var APRES_DIAG = ['devis_atelier','attente_chiffrage','devis_prep','devis_termine','devis_envoye','accord_client','attente_fin','valide_fin','travaux_attente','travaux_cours','travaux_termines','vehicule_termine','en_lavage','client_contacte','attente_client','en_cours_livraison','facture_emettre','facture_emise','livre','facture_deposee','dossier_cloture'];
-      var vlist = getPerfVehicles(nom).filter(function(v){
+      var estEqD = EQUIPES.indexOf(nom) >= 0;   // v.55 : relais compris pour un technicien
+      var vlist = (estEqD ? getPerfVehicles(nom) : getPerfVehiculesAvecRelais(nom)).filter(function(v){
         return APRES_DIAG.indexOf(v.status)>=0 && perfPeriodFilter(v, v.finDiag||v.stepStart);
       });
       if(!vlist.length) return raw ? null : '—';
       var durees = vlist.map(function(v){
+        if(!estEqD && (v.relaisTech || []).length){ var t = tempsTechPhase(v, nom, 'diag'); return t > 0 ? t/3600000 : null; }
         // Duree du diagnostic : du debut reel du diag a sa fin
         // (repli sur l'entree du vehicule pour les anciens dossiers sans debutDiag)
         var deb = v.debutDiag || v.entree;
@@ -5438,6 +5545,33 @@ function validerModifClient(){
   var oldNom = _modifClientRef.nom;
   var oldTel = _modifClientRef.tel;
   var count = 0;
+  // v.54 : FIN DE FORFAIT. Un client qui passe de forfait a devis garde son historique : ses
+  // dossiers forfait deja livres/clotures restent « forfait » (marques forfaitClos : CA et factures
+  // forfait inchanges) ; ses dossiers en cours et a venir passent en devis ; il sort de la
+  // facturation forfait (plus de mois a emettre). Applique a TOUS ses dossiers, quel que soit le
+  // telephone. Repasser le client en forfait leve la marque.
+  var finForfait = newType === 'devis', kClient = String(oldNom||'').toLowerCase().replace(/\s+/g, ' ').trim();
+  var memeClient = function(v){ return String(v.client||'').toLowerCase().replace(/\s+/g, ' ').trim() === kClient; };
+  var etaitForfaitConverti = function(v){ return (v.commentaires||[]).some(function(c){ return /type: forfait -> devis/.test(c.texte||''); }); };
+  var historiqueForfait = function(v){ return !estDossierAssurance(v) && (LIV_ST.indexOf(v.status) >= 0 || v.clotureForcee) && (v.typeClient === 'forfait' || (v.typeClient === 'devis' && etaitForfaitConverti(v) && !v.forfaitClos)); };
+  var qui54 = currentUser ? currentUser.login : 'Direction', nbHisto = 0, nbOuverts = 0;
+  if(finForfait && clientEstForfait(oldNom)){
+    vehicles.forEach(function(v){
+      if(!v || v.isProspect || !memeClient(v)) return;
+      if(historiqueForfait(v)){
+        if(v.typeClient !== 'forfait') ajouterCommentaireSysteme(v, '\u21A9 Dossier forfait deja livre remis en forfait (historique conserve)', qui54, {financier: true});
+        v.typeClient = 'forfait'; v.forfaitClos = {le: Date.now(), par: qui54}; nbHisto++;
+        try{ marquerVehiculeModifie(v.id); }catch(e){}
+      } else if(v.typeClient === 'forfait' && !estDossierAssurance(v)){
+        ajouterCommentaireSysteme(v, '\u270F Fin du forfait du client : dossier en cours passe en devis (verifier les prix de vente du chiffrage)', qui54, {financier: true});
+        v.typeClient = 'devis'; nbOuverts++;
+        try{ marquerVehiculeModifie(v.id); }catch(e){}
+      }
+      if(v.typeClient !== 'forfait' && v.horsForfait){ delete v.horsForfait; try{ marquerVehiculeModifie(v.id); }catch(e){} }
+    });
+  } else if(newType === 'forfait'){
+    vehicles.forEach(function(v){ if(v && memeClient(v) && v.forfaitClos){ delete v.forfaitClos; try{ marquerVehiculeModifie(v.id); }catch(e){} } });
+  }
   vehicles.forEach(function(v){
     if(v.client===oldNom && (v.tel||'')===oldTel){
       var changes = [];
@@ -5449,9 +5583,9 @@ function validerModifClient(){
       v.client = newNom;
       v.tel = newTel;
       v.email = newEmail;
-      if(v.typeClient!=='assurance') v.typeClient = newType; // ne pas ecraser ancien dossier assurance pur
+      if(v.typeClient!=='assurance' && !v.forfaitClos) v.typeClient = newType; // ne pas ecraser ancien dossier assurance pur, ni l'historique forfait (v.54)
       // HORS FORFAIT v.6 : dossier devis renomme vers un client forfait = hors forfait
-      if(etaitDevisMC && newType==='devis' && clientEstForfait(newNom)) v.horsForfait = true;
+      if(etaitDevisMC && newType==='devis' && !finForfait && clientEstForfait(newNom)) v.horsForfait = true;
       v.entite = newEntite;
       v.responsableParc = (newEntite==='Entreprise') ? newResponsableParc : '';
       v.tkm = newTkm;
@@ -5514,7 +5648,7 @@ function validerModifClient(){
 
   var toast = document.createElement('div');
   toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#3B6D11;color:#fff;padding:10px 18px;border-radius:8px;font-size:13px;z-index:99999';
-  toast.textContent = count + ' vehicule(s) mis a jour';
+  toast.textContent = count + ' vehicule(s) mis a jour' + (nbHisto || nbOuverts ? ' — fin du forfait : ' + nbHisto + ' dossier(s) forfait conserve(s) en historique, ' + nbOuverts + ' en cours passe(s) en devis' : '');
   document.body.appendChild(toast);
   setTimeout(function(){ if(toast.parentNode) toast.parentNode.removeChild(toast); }, 2500);
 }
@@ -14089,7 +14223,7 @@ function pageFacturationForfait(){
   // forfaitMensuelEffectifClient), au cas ou le montant aurait change.
   var clientsMap = {};
   var vehiculeParImmat = {}; // {client::immat: dossier le plus recent}
-  vehicles.filter(function(v){return v.typeClient==='forfait' && !estDossierAssurance(v);}).forEach(function(v){
+  vehicles.filter(function(v){return v.typeClient==='forfait' && !estDossierAssurance(v) && !v.forfaitClos;}).forEach(function(v){   // v.54 : forfait termine -> plus facture
     var key = v.client;
     if(!clientsMap[key]){
       clientsMap[key] = {
@@ -31520,7 +31654,12 @@ function openDet(id){
   if(_hasAffectation && (currentRole==='chef_atelier'||currentRole==='chef_equipe'||currentRole==='direction')){
     b += ' <button class="btn btn-sm" style="float:right;font-size:11px" onclick="toggleDetEdit()">'+(detEditMode?'Annuler':'&#x270F; Modifier')+'</button>';
   }
+  // v.55 : relais entre techniciens (diagnostic ou travaux), le temps du precedent reste compte
+  if(peutChangerTechnicien(v) && !detEditMode){
+    b += ' <button class="btn btn-sm" style="float:right;font-size:11px;margin-right:6px;color:#185FA5;border-color:#B5D4F4" data-vid="'+v.id+'" onclick="ouvrirChangerTechnicien(this)" title="Un autre technicien reprend ce dossier ; le temps deja passe par le technicien actuel lui reste compte">&#x1F504; Changer de technicien</button>';
+  }
   b += '</div>';
+  b += htmlRelaisTechniciens(v);
 
   if(affectationBloqueeParExpert(v)){
     // ── PORTAIL DE DEPART DOSSIER ASSURANCE : la venue de l'expert a
