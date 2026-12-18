@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-18.55';
+var GOS_VERSION = '2026-12-18.56';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -4297,13 +4297,15 @@ function ouvrirDetailPerf(nom, type){
 
   var h = '<div class="card"><div class="card-head">'+nom+' — '+type+' ('+vehiculesList.length+')'
     + '<button class="btn btn-sm" onclick="this.closest(\'.overlay\').remove()">X</button></div>';
-  h += '<div class="tw"><table><thead><tr><th>Immat</th><th>Client</th><th>Statut</th><th>Date</th></tr></thead><tbody>';
+  h += '<div class="tw"><table><thead><tr><th>Immat</th><th>Client</th><th>Statut</th><th>Date</th><th></th></tr></thead><tbody>';
   vehiculesList.forEach(function(v){
     var dateRef = v.archiveDate || v.stepStart || v.entree;
     var dateStr = dateRef ? new Date(dateRef).toLocaleDateString('fr-FR') : '—';
     var st = (STATUSES[v.status]||{l:v.status,c:'b-gray'});
     h += '<tr><td class="fw7">'+v.immat+'</td><td>'+v.client+'</td>'
-      +'<td><span class="badge '+st.c+'">'+st.l+'</span></td><td>'+dateStr+'</td></tr>';
+      +'<td><span class="badge '+st.c+'">'+st.l+'</span></td><td>'+dateStr+'</td>'
+      // v.56 : ouvrir la fiche depuis la liste ; a sa fermeture la liste revient (a jour)
+      +'<td><button class="btn btn-sm" data-vid="'+v.id+'" data-nom="'+escapeHtmlSimple(nom)+'" data-type="'+escapeHtmlSimple(type)+'" onclick="voirFicheDepuisPerf(this)" title="Voir / modifier la fiche">&#x1F441;</button></td></tr>';
   });
   h += '</tbody></table></div></div>';
 
@@ -4938,6 +4940,12 @@ function ajouterCommentaireById(btn){ ajouterCommentaire(btn.getAttribute('data-
 function modifierCommentaireById(btn){ modifierCommentaire(btn.getAttribute('data-vid'), parseInt(btn.getAttribute('data-idx'))); }
 function supprimerCommentaireById(btn){ supprimerCommentaire(btn.getAttribute('data-vid'), parseInt(btn.getAttribute('data-idx'))); }
 function sauvegarderModifCommById(btn){ sauvegarderModifComm(btn.getAttribute('data-vid'), parseInt(btn.getAttribute('data-idx'))); }
+var _perfRetour = null;   // v.56 : liste a rouvrir quand la fiche se ferme
+function voirFicheDepuisPerf(btn){
+  _perfRetour = {nom: btn.getAttribute('data-nom'), type: btn.getAttribute('data-type')};
+  var ov = btn.closest('.overlay'); if(ov) ov.remove();
+  openDet(btn.getAttribute('data-vid'));
+}
 function ouvrirDetailPerfById(btn){ ouvrirDetailPerf(btn.getAttribute('data-nom'), btn.getAttribute('data-type')); }
 function exportPerfTableauById(btn){ exportPerfTableau(btn.getAttribute('data-tid'), btn.getAttribute('data-title')); }
 function setPerfPeriodeById(btn){ setPerfPeriode(btn.getAttribute('data-pk')); }
@@ -31930,6 +31938,8 @@ function closeDet(){
   document.getElementById('modalDet').style.display='none';
   detCurrentVid = null; // CORRECTIF C-01 : plus aucun vehicule "ouvert" apres fermeture de la fiche
   photosVisible=false; photosEditMode=false; closePhotoViewer();
+  // v.56 : fiche ouverte depuis une liste Performance -> revenir a cette liste (recalculee)
+  if(_perfRetour){ var r = _perfRetour; _perfRetour = null; if(currentPage === 'performance') try{ ouvrirDetailPerf(r.nom, r.type); }catch(e){} }
 }
 function detAffecterEquipeReception(id){
   var v0 = vehicles.find(function(x){return x.id===id;});
