@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-21.61';
+var GOS_VERSION = '2026-12-21.62';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -9472,7 +9472,17 @@ function pageRentabiliteForfait(){
   });
 
   // KPI globaux
-  var totForfait = dossiers.reduce(function(s,d){return s+d.forfaitPeriode;},0);
+  // v.62 : le forfait est du UNE fois par VEHICULE (immat), pas une fois par
+  // dossier/visite — un vehicule passe 4 fois a l'atelier n'a pas 4 forfaits.
+  // Les dossiers assurance (payes par l'assureur) n'entrent pas dans le forfait.
+  var forfaitParVehicule = {};
+  dossiers.forEach(function(d){
+    var vv = vehicles.find(function(x){ return x.id === d.id; });
+    if(vv && estDossierAssurance(vv)) return;
+    forfaitParVehicule[d.client + '||' + d.immat] = d.forfaitPeriode;
+  });
+  var nbVehiculesForfait = Object.keys(forfaitParVehicule).length;
+  var totForfait = Object.keys(forfaitParVehicule).reduce(function(s,k){return s+forfaitParVehicule[k];},0);
   var totDep     = dossiers.reduce(function(s,d){return s+d.depPeriode;},0);
   var totMarge   = totForfait - totDep;
   var tauxGlobal = totForfait>0 ? (totDep/totForfait*100).toFixed(1)+'%' : '—';
@@ -9517,7 +9527,7 @@ function pageRentabiliteForfait(){
 
   // KPI
   html += '<div class="kgrid k4" style="margin-bottom:16px">';
-  html += kpi('Vehicules forfait', dossiers.length, '');
+  html += kpi('Vehicules forfait', nbVehiculesForfait + (dossiers.length !== nbVehiculesForfait ? ' <span class="xs muted" style="font-weight:400">(' + dossiers.length + ' dossiers)</span>' : ''), '');
   html += kpi('Forfaits factures', totForfait?totForfait.toLocaleString('fr-FR', GOS_FMT0)+' FCFA':'—', 'blue');
   html += kpi('Depenses totales', totDep?totDep.toLocaleString('fr-FR', GOS_FMT0)+' FCFA':'—', 'red');
   html += kpi('Marge forfait', totMarge?(totMarge>0?'+':'')+totMarge.toLocaleString('fr-FR', GOS_FMT0)+' FCFA':'—', totMarge>0?'green':'red');
