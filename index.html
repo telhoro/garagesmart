@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-21.62';
+var GOS_VERSION = '2026-12-21.63';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -30347,16 +30347,17 @@ function reentrerVehicule(vid){
     immat: v.immat,
     marque: v.marque||'',
     modele: v.modele||'',
-    mec: v.mec||'',
-    vin: v.vin||'',
+    mec: v.mec||infoVehiculeHisto(v.immat,'mec'),
+    vin: v.vin||infoVehiculeHisto(v.immat,'vin'),
     carburant: v.carburant||'',
+    ct_echeance: infoVehiculeHisto(v.immat,'ct_echeance'),
     typeClient: v.typeClient||'devis',
     entite: v.entite||'Particulier',
     inv_assurance: inv.assurance||'',
     inv_controle_tech: inv.controle_tech||'',
     km: v.km||0,
-    energie: v.energie||'',
-    vignette: v.vignette||''
+    energie: energieVehicule(v)||infoVehiculeHisto(v.immat,'energie'),
+    vignette: v.vignette||infoVehiculeHisto(v.immat,'vignette')
   });
 }
 
@@ -30808,6 +30809,25 @@ function appliquerResultatScan(type, data){
   }
 }
 
+// v.63 : informations d'IDENTITE du vehicule (chassis, energie, MEC, vignette, visite technique).
+// Elles appartiennent au vehicule, pas a un passage : un champ vide sur un dossier reprend la
+// valeur du passage le plus recent du meme vehicule qui la porte (jamais celle d'un autre vehicule).
+var CHAMPS_IDENTITE_VEH = ['vin', 'energie', 'mec', 'vignette', 'ct_echeance'];
+function energieVehicule(v){ return v ? (v.energie || v.carburant || '') : ''; }
+function infoVehiculeHisto(immat, champ, saufId){
+  var cle = String(immat || '').replace(/[-\s]/g, '').toUpperCase(); if(!cle) return '';
+  var p = vehicles.filter(function(x){ return x && !x.isProspect && x.id !== saufId && String(x.immat || '').replace(/[-\s]/g, '').toUpperCase() === cle; })
+                  .sort(function(a, b){ return (b.entree || 0) - (a.entree || 0); });
+  for(var i = 0; i < p.length; i++){ var val = champ === 'energie' ? energieVehicule(p[i]) : p[i][champ]; if(val !== undefined && val !== null && val !== '') return val; }
+  return '';
+}
+function infoVehiculeDossier(v){
+  var o = {};
+  CHAMPS_IDENTITE_VEH.forEach(function(c){ var own = c === 'energie' ? energieVehicule(v) : v[c]; o[c] = (own !== undefined && own !== null && own !== '') ? own : infoVehiculeHisto(v.immat, c, v.id); });
+  // visite technique : l'echeance de reference du vehicule (passage le plus recent qui en porte une)
+  try{ var ref = ctDossierReference(ctCleImmat(v)); if(ref && ref.ct_echeance) o.ct_echeance = ref.ct_echeance; }catch(e){}
+  return o;
+}
 function rechercherVehiculeParImmat(immat){
   if(!immat || immat.length < 4) return;
   var immatNorm = immat.replace(/[-\s]/g,'').toUpperCase();
@@ -30825,9 +30845,13 @@ function rechercherVehiculeParImmat(immat){
   setVal('f_email', v.email||'');
   setVal('f_marque', v.marque||'');
   setVal('f_modele', v.modele||'');
-  setVal('f_vin', v.vin||'');
+  setVal('f_vin', infoVehiculeHisto(v.immat, 'vin'));
   setVal('f_km', v.km||'');
-  if(v.energie){ var e=document.getElementById('f_energie'); if(e) e.value=v.energie; }
+  setVal('f_mec', infoVehiculeHisto(v.immat, 'mec'));
+  setVal('f_ct_echeance', infoVehiculeHisto(v.immat, 'ct_echeance'));
+  setVal('f_vignette', infoVehiculeHisto(v.immat, 'vignette'));
+  var enHisto = infoVehiculeHisto(v.immat, 'energie');
+  if(enHisto){ var e=document.getElementById('f_energie'); if(e) e.value=enHisto; }
   // Toast notification
   var d = document.createElement('div');
   d.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#185FA5;color:#fff;padding:10px 20px;border-radius:8px;font-size:13px;z-index:99999';
@@ -30835,9 +30859,9 @@ function rechercherVehiculeParImmat(immat){
   document.body.appendChild(d);
   setTimeout(function(){ d.remove(); }, 4000)
   // Verrouiller energie si deja renseignee
-  if(v.energie){
+  if(enHisto){
     var eEl=document.getElementById('f_energie');
-    if(eEl){eEl.value=v.energie;eEl.disabled=true;}
+    if(eEl){eEl.value=enHisto;eEl.disabled=true;}
   }
   // Verrouiller typeClient si forfait ou devis
   if(v.typeClient==='forfait'||v.typeClient==='devis'){
@@ -30951,7 +30975,7 @@ function openRec(prefill){
     s('f_client',prefill.proprietaireVehicule||prefill.client);s('f_tel',prefill.tel);s('f_email',prefill.email);
     var mk=document.getElementById('f_marque');if(mk) mk.value=prefill.marque||'';
     var sv=function(id,val){var el=document.getElementById(id);if(el)el.value=val;};
-    sv('f_energie',prefill.energie||'');sv('f_vignette',prefill.vignette||'');
+    sv('f_energie',prefill.energie||prefill.carburant||'');sv('f_vignette',prefill.vignette||'');s('f_ct_echeance',prefill.ct_echeance);
   sv('f_type',prefill.typeClient);sv('f_typeClient',prefill.typeClient);
     var daEl=document.getElementById('f_dossierAssurance');if(daEl) daEl.checked = (prefill.dossierAssurance===true || prefill.typeClient==='assurance');toggleSectionSinistre();sv('f_entite',prefill.entite||'Particulier');sv('f_prio',prefill.priorite);
     toggleEntite();document.getElementById('recTitle').textContent = prefill.immat ? ('Nouvelle entree - '+prefill.immat) : ('Nouveau vehicule - '+(prefill.client||''));setTimeout(function(){showTab('v');},50);
@@ -30991,6 +31015,10 @@ function openEdit(id, prefill){
   // edition d'une fiche existante et ecrasait silencieusement la date de
   // visite technique deja enregistree lors de l'enregistrement.
   s('f_ct_echeance',v.ct_echeance);
+  // v.63 : energie et vignette n'etaient PAS pre-remplies : « Enregistrer » les effacait (ou y
+  // ecrivait celles du dernier vehicule ouvert dans la fenetre).
+  (function(){ var fe=document.getElementById('f_energie'); if(fe){ fe.disabled=false; fe.value=energieVehicule(v); } })();
+  s('f_vignette', v.vignette);
   if(v.livraison)s('f_livraison',new Date(v.livraison).toISOString().split('T')[0]);
   s('f_client',v.proprietaireVehicule||v.client);s('f_tel',v.tel);s('f_email',v.email);s('f_motif',v.motif);s('f_utilNom',v.utilisateurNom);s('f_utilTel',v.utilisateurTel);s('f_symp',v.symptomes);
   s('f_sin',v.sinistre);s('f_assureur',v.assureur);s('f_contact_ass',v.contactAssurance);s('f_expert',v.expert);s('f_contact_exp',v.contactExpert);s('f_date_sin',v.dateSinistre);
@@ -31333,6 +31361,9 @@ function submitRec(){
       interventions:[{date:Date.now(),motif:data.motif,travaux:[],pieces:[],techniciens:[],statut:'En attente diagnostic'}]
     };
     Object.keys(data).forEach(function(k){nv[k]=data[k];});
+    // v.63 : vehicule deja connu -> chassis / energie / MEC / vignette / visite technique non ressaisis = repris
+    CHAMPS_IDENTITE_VEH.forEach(function(c){ if(nv[c] === undefined || nv[c] === null || nv[c] === ''){ var hv = infoVehiculeHisto(nv.immat, c, nv.id); if(hv !== '') nv[c] = hv; } });
+    if(nv.mec && !nv.annee) nv.annee = String(new Date(nv.mec).getFullYear());
     // Reprise des travaux a prevoir (si l'utilisateur a clique "Reprendre ces travaux")
     if(_tapRepris && _tapRepris === (nv.immat||'').replace(/[-\s]/g,'').toUpperCase()){
       var srcTap = dossierTravauxAPrevoir(nv.immat);
@@ -31646,7 +31677,8 @@ function openDet(id){
     }
     b += '</div></div>';
   }
-  b+='<div class="g2" style="gap:14px"><div><div class="sdiv">Vehicule</div><div class="drow"><span class="dlbl">Immat</span><strong>'+v.immat+'</strong></div><div class="drow"><span class="dlbl">Marque/Modele</span>'+v.marque+' '+v.modele+'</div><div class="drow"><span class="dlbl">VIN</span>'+(v.vin||'—')+'</div><div class="drow"><span class="dlbl">Kilometrage</span>'+(v.km?v.km.toLocaleString('fr-FR', GOS_FMT0)+' km':'—')+'</div><div class="drow"><span class="dlbl">1ere mise en circulation</span>'+(v.mec?new Date(v.mec).toLocaleDateString('fr-FR'):'—')+'</div><div class="drow"><span class="dlbl">Visite technique</span>'+(v.ct_echeance?new Date(v.ct_echeance).toLocaleDateString('fr-FR'):'—')+htmlBadgeEcheanceCT(v.ct_echeance)+'</div>'+(v.energie?'<div class="drow"><span class="dlbl">Energie</span>'+v.energie+'</div>':'')+(v.vignette?'<div class="drow"><span class="dlbl">Vignette</span>'+parseFloat(v.vignette).toLocaleString('fr-FR', GOS_FMT0)+' F</div>':'')+'</div>';
+  var ivD = infoVehiculeDossier(v);   // v.63
+  b+='<div class="g2" style="gap:14px"><div><div class="sdiv">Vehicule</div><div class="drow"><span class="dlbl">Immat</span><strong>'+v.immat+'</strong></div><div class="drow"><span class="dlbl">Marque/Modele</span>'+v.marque+' '+v.modele+'</div><div class="drow"><span class="dlbl">VIN</span>'+(ivD.vin||'—')+'</div><div class="drow"><span class="dlbl">Kilometrage</span>'+(v.km?v.km.toLocaleString('fr-FR', GOS_FMT0)+' km':'—')+'</div><div class="drow"><span class="dlbl">1ere mise en circulation</span>'+(ivD.mec?new Date(ivD.mec).toLocaleDateString('fr-FR'):'—')+'</div><div class="drow"><span class="dlbl">Visite technique</span>'+(ivD.ct_echeance?new Date(ivD.ct_echeance).toLocaleDateString('fr-FR'):'—')+htmlBadgeEcheanceCT(ivD.ct_echeance)+'</div>'+(ivD.energie?'<div class="drow"><span class="dlbl">Energie</span>'+ivD.energie+'</div>':'')+(ivD.vignette?'<div class="drow"><span class="dlbl">Vignette</span>'+parseFloat(ivD.vignette).toLocaleString('fr-FR', GOS_FMT0)+' F</div>':'')+'</div>';
   b+='<div><div class="sdiv">Client</div><div class="drow"><span class="dlbl">Nom</span><strong>'+v.client+'</strong></div>'+(v.proprietaireVehicule && v.proprietaireVehicule!==v.client ? '<div class="drow"><span class="dlbl">Proprietaire reel</span><span style="color:#3B6D11;font-weight:600">'+v.proprietaireVehicule+'</span></div>' : '')+'<div class="drow"><span class="dlbl">Tel</span>'+v.tel+'</div><div class="drow"><span class="dlbl">Email</span>'+(v.email||'—')+'</div>'+((v.utilisateurNom||v.utilisateurTel)?'<div class="drow"><span class="dlbl">Utilisateur</span><span>'+(v.utilisateurNom||'—')+(v.utilisateurTel?' — <a href="tel:'+String(v.utilisateurTel).replace(/\s/g,'')+'">'+v.utilisateurTel+'</a>':'')+'</span></div>':'')+'<div class="drow"><span class="dlbl">Type</span>'+tbadge(v.typeClient)+assuranceBadge(v)+'</div><div class="drow"><span class="dlbl">Priorite</span>'+pbadge(v.priorite)+'</div></div></div>';
   b += htmlSectionSinistre(v);
   b += htmlSequenceFinTravauxAssurance(v);
@@ -33900,8 +33932,8 @@ function imprimerFicheEntree(vid, immatParam, vOverride){
   html += '<div><h2>Vehicule</h2><div class="grid3">';
   html += '<div class="box"><div class="lbl">Marque</div><div class="val">'+(v.marque||'—')+'</div></div>';
   html += '<div class="box"><div class="lbl">Modele</div><div class="val">'+(v.modele||'—')+'</div></div>';
-  html += '<div class="box"><div class="lbl">Carburant</div><div class="val">'+(v.carburant||'—')+'</div></div>';
-  html += '<div class="box"><div class="lbl">VIN / Chassis</div><div class="val">'+(v.vin||'—')+'</div></div>';
+  html += '<div class="box"><div class="lbl">Carburant</div><div class="val">'+(energieVehicule(v)||infoVehiculeHisto(v.immat,'energie')||'—')+'</div></div>';
+  html += '<div class="box"><div class="lbl">VIN / Chassis</div><div class="val">'+(v.vin||infoVehiculeHisto(v.immat,'vin')||'—')+'</div></div>';
   html += '<div class="box"><div class="lbl">1ere MEC</div><div class="val">'+(v.mec?new Date(v.mec).toLocaleDateString('fr-FR'):'—')+'</div></div>';
   html += '<div class="box"><div class="lbl">Kilometrage</div><div class="val">'+(v.km?v.km.toLocaleString('fr-FR', GOS_FMT0)+' km':'—')+'</div></div>';
   html += '</div></div>';
@@ -34391,7 +34423,7 @@ function imprimerDocument(vid, type){
     +'<div style="font-size:14px;font-weight:700;margin-bottom:8px;text-align:right">Édité le '+dateEdit+'</div>'
     +'<table style="border:none;width:auto">'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">N° série :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(v.vin||'')+'</td></tr>'
-    +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Énergie :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(v.carburant||'').toUpperCase()+'</td></tr>'
+    +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Énergie :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(energieVehicule(v)||'').toUpperCase()+'</td></tr>'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Genre :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px"></td></tr>'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Couleur :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px"></td></tr>'
     +'</table>'
@@ -34546,7 +34578,7 @@ function imprimerBonLivraison(vid){
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px;white-space:nowrap">Date de livraison :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+dateLivraison.toLocaleDateString('fr-FR')+'</td><td style="border:none;padding:2px 0 2px 16px;color:#555;font-size:14px">Heure :</td><td style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+dateLivraison.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+'</td></tr>'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Technicien :</td><td colspan="3" style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(v.technicien||'N/A')+'</td></tr>'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">N° série :</td><td colspan="3" style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(v.vin||'')+'</td></tr>'
-    +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Énergie :</td><td colspan="3" style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(v.carburant||'').toUpperCase()+'</td></tr>'
+    +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Énergie :</td><td colspan="3" style="border:none;padding:2px 0;font-weight:700;font-size:14px">'+(energieVehicule(v)||'').toUpperCase()+'</td></tr>'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Genre :</td><td colspan="3" style="border:none;padding:2px 0;font-weight:700;font-size:14px"></td></tr>'
     +'<tr><td style="border:none;padding:2px 16px 2px 0;color:#555;font-size:14px">Couleur :</td><td colspan="3" style="border:none;padding:2px 0;font-weight:700;font-size:14px"></td></tr>'
     +'</table>'
@@ -42363,6 +42395,7 @@ var GOS_PORTAIL = (function(){
   function projeter(v){
     var o = {};
     CHAMPS.forEach(function(k){ if(v[k] !== undefined && v[k] !== null) o[k] = JSON.parse(JSON.stringify(v[k])); });
+    if(!o.carburant && v.energie) o.carburant = v.energie;   // v.63 : energie saisie a l'accueil
     if(estDossierAssurance(v)) o.assurance = true;   // v.32 : pastille « Assurance » sur le portail
     var lr = dateLivraisonReelle(v); if(lr) o.livreLe = lr;   // v.33 : date REELLE de livraison
     // v.34 : bon de livraison sur le portail (meme numero et memes informations qu'au garage)
