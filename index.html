@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-18.56';
+var GOS_VERSION = '2026-12-21.57';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -3771,10 +3771,11 @@ function phaseRelais(v){
   if(!v) return null;
   if(STATUTS_RELAIS_DIAG.indexOf(v.status) >= 0) return 'diag';
   if(STATUTS_RELAIS_TRAVAUX.indexOf(v.status) >= 0) return 'travaux';
-  return null;
+  return 'autre';   // v.57 : relais possible a toute etape (le temps se compte par periode de chaque technicien)
 }
+// v.57 : visible des qu'un technicien est affecte, quel que soit le statut du dossier
 function peutChangerTechnicien(v){
-  return !!(v && v.technicien && phaseRelais(v) && (currentRole === 'chef_atelier' || currentRole === 'direction'));
+  return !!(v && !v.isProspect && v.technicien && (currentRole === 'chef_atelier' || currentRole === 'direction'));
 }
 // Debut du temps du technicien ACTUEL sur une phase : fin du dernier relais de cette phase,
 // sinon debut reel de la phase (debutDiag / debutTravaux)
@@ -3805,8 +3806,8 @@ function htmlRelaisTechniciens(v){
   var dur = function(ms){ var m = Math.round(ms / 60000); return m >= 60 ? Math.floor(m / 60) + 'h ' + ('0' + (m % 60)).slice(-2) + 'm' : m + ' min'; };
   return '<div class="xs" style="background:#F5F8FC;border:1px solid #DCE8F5;border-radius:7px;padding:6px 10px;margin:4px 0 8px">'
     + '<strong style="color:#185FA5">&#x1F504; Relais de techniciens</strong>'
-    + r.map(function(x){ return '<div style="margin-top:2px">' + escapeHtmlSimple(x.tech) + ' — ' + (x.phase === 'diag' ? 'diagnostic' : 'travaux')
-      + (x.debut && x.fin > x.debut ? ' : <strong>' + dur(x.fin - x.debut) + '</strong>' : ' : pas encore commence')
+    + r.map(function(x){ return '<div style="margin-top:2px">' + escapeHtmlSimple(x.tech) + ' — ' + (x.phase === 'diag' ? 'diagnostic' : x.phase === 'travaux' ? 'travaux' : 'dossier')
+      + (x.debut && x.fin > x.debut ? ' : <strong>' + dur(x.fin - x.debut) + '</strong> en cours au moment du relais' : '')
       + ' <span class="muted">(passe a ' + escapeHtmlSimple(x.vers || '') + ' le ' + new Date(x.le).toLocaleString('fr-FR', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}) + (x.motif ? ' — ' + escapeHtmlSimple(x.motif) : '') + ')</span></div>'; }).join('')
     + '</div>';
 }
@@ -3823,9 +3824,9 @@ function ouvrirChangerTechnicien(btn){
   var mins = enCours ? Math.max(0, Math.round((Date.now() - deb) / 60000)) : 0;
   m.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:480px;width:100%;padding:18px 20px">'
     + '<div style="font-size:16px;font-weight:700;margin-bottom:10px">&#x1F504; Changer de technicien — ' + escapeHtmlSimple(v.immat || '') + '</div>'
-    + '<div style="font-size:13px;margin-bottom:10px">Technicien actuel : <strong>' + escapeHtmlSimple(v.technicien) + '</strong> (' + (phase === 'diag' ? 'diagnostic' : 'travaux') + ')<br>'
-    + (enCours ? '<span style="color:#3B6D11">Temps deja passe : <strong>' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + ('0' + (mins % 60)).slice(-2) + 'm' : mins + ' min') + '</strong> — il reste compte a ' + escapeHtmlSimple(v.technicien) + '.</span>'
-      : '<span class="muted">' + (phase === 'diag' ? 'Le diagnostic' : 'Les travaux') + ' n\'ont pas encore commence : aucun temps a reporter.</span>') + '</div>'
+    + '<div style="font-size:13px;margin-bottom:10px">Technicien actuel : <strong>' + escapeHtmlSimple(v.technicien) + '</strong> (' + escapeHtmlSimple((STATUSES[v.status] || {}).l || v.status) + ')<br>'
+    + (enCours ? '<span style="color:#3B6D11">Temps deja passe sur ' + (phase === 'diag' ? 'le diagnostic' : 'les travaux') + ' : <strong>' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + ('0' + (mins % 60)).slice(-2) + 'm' : mins + ' min') + '</strong> — il reste compte a ' + escapeHtmlSimple(v.technicien) + '.</span>'
+      : '<span class="muted">Aucun diagnostic ni travaux en cours en ce moment. Le temps deja enregistre sur ce dossier reste compte a ' + escapeHtmlSimple(v.technicien) + '.</span>') + '</div>'
     + '<label class="xs" style="font-weight:600">Nouveau technicien</label><select id="relaisTechSelect" class="inp" style="width:100%;margin:4px 0 10px"><option value="">-- Choisir --</option>'
     + techs.map(function(p){ return '<option value="' + escapeHtmlSimple(p.nom) + '">' + escapeHtmlSimple(p.nom) + (p.equipe ? ' (' + escapeHtmlSimple(p.equipe) + ')' : '') + (p.role === 'chef_equipe' ? ' [Chef]' : '') + '</option>'; }).join('') + '</select>'
     + '<label class="xs" style="font-weight:600">Motif (facultatif)</label><input id="relaisTechMotif" class="inp" style="width:100%;margin:4px 0 14px" maxlength="150" placeholder="ex. absence, specialite electricite...">'
@@ -3847,7 +3848,7 @@ function validerChangerTechnicien(){
   v.technicien = nouveau;
   var eq = equipeDuTech(nouveau); if(eq) v.equipe_affectee = eq;
   var mins = deb ? Math.round((maintenant - deb) / 60000) : 0;
-  ajouterCommentaireSysteme(v, '&#x1F504; Technicien change par ' + qui + ' : ' + ancien + ' &rarr; ' + nouveau + ' (' + (phase === 'diag' ? 'diagnostic' : 'travaux') + ')'
+  ajouterCommentaireSysteme(v, '&#x1F504; Technicien change par ' + qui + ' : ' + ancien + ' &rarr; ' + nouveau + ' (' + (phase === 'diag' ? 'diagnostic' : phase === 'travaux' ? 'travaux' : ((STATUSES[v.status] || {}).l || v.status)) + ')'
     + (deb ? ' — ' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + ('0' + (mins % 60)).slice(-2) + 'm' : mins + ' min') + ' comptes a ' + ancien : '') + (motif ? ' — motif : ' + motif : ''), qui);
   try{ marquerVehiculeModifie(v.id); }catch(e){}
   saveV();
@@ -31663,7 +31664,7 @@ function openDet(id){
     b += ' <button class="btn btn-sm" style="float:right;font-size:11px" onclick="toggleDetEdit()">'+(detEditMode?'Annuler':'&#x270F; Modifier')+'</button>';
   }
   // v.55 : relais entre techniciens (diagnostic ou travaux), le temps du precedent reste compte
-  if(peutChangerTechnicien(v) && !detEditMode){
+  if(peutChangerTechnicien(v)){
     b += ' <button class="btn btn-sm" style="float:right;font-size:11px;margin-right:6px;color:#185FA5;border-color:#B5D4F4" data-vid="'+v.id+'" onclick="ouvrirChangerTechnicien(this)" title="Un autre technicien reprend ce dossier ; le temps deja passe par le technicien actuel lui reste compte">&#x1F504; Changer de technicien</button>';
   }
   b += '</div>';
