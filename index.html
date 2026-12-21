@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-21.60';
+var GOS_VERSION = '2026-12-21.61';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -40005,6 +40005,7 @@ var GOS_SYNC = (function(){
     var patch = op.type === 'create' ? diff({}, op.record, [], [], d) : op.patch;
     var cible = s ? clone(s) : (op.type === 'create' ? {} : clone(op.baseComplete || {}));
     if(!s && op.type !== 'create') r.statut = 'recree';          // absent SANS suppression enregistree : on ne deduit rien de l'absence
+    var ctxRegles = contexteRegles(d, s, patch);   // v.61 : decision sur l'etape, pour les dates qui l'accompagnent
     patch.forEach(function(e){
       var sv = s ? lire(s, e.p) : lire(cible, e.p);
       if(pourApercu){ cible = ecrire(cible, e.p, e.n); return; }
@@ -40016,13 +40017,102 @@ var GOS_SYNC = (function(){
       if(egal(sv, e.a)) cible = ecrire(cible, e.p, e.n);
       else if(egal(sv, e.n)) { /* deja applique */ }
       else if(e.siAbsent && !(sv === undefined || sv === null || sv === '')) { trace({e: 'migration_valeur_serveur_gardee', id: rid, chemin: e.p}); }
-      else r.conflits.push({type: 'modification_concurrente', chemin: e.p, base: e.a, local: e.n, serveur: clone(sv)});
+      else {
+        // v.61 REGLES AUTOMATIQUES : cas sans vrai desaccord regles ici, avec trace dans l'historique
+        var ra = GOS_SYNC_CFG.reglesAuto === false ? null : regleAutoConflit(d, e, sv, ctxRegles);
+        if(ra){
+          if(ra.action === 'poste') cible = ecrire(cible, e.p, e.n);
+          else if(ra.action === 'valeur') cible = ecrire(cible, e.p, ra.valeur);
+          r.autoResolus = (r.autoResolus || []).concat([{chemin: e.p, base: e.a, local: e.n, serveur: clone(sv), regle: ra.regle, action: ra.action, resultat: ra.action === 'valeur' ? clone(ra.valeur) : undefined}]);
+        }
+        else r.conflits.push({type: 'modification_concurrente', chemin: e.p, base: e.a, local: e.n, serveur: clone(sv)});
+      }
     });
     if(r.conflits.length && r.statut === 'appliquee') r.statut = 'conflit_partiel';
     if(!pourApercu && d.type === 'liste'){ cible._syncOps = (cible._syncOps || []).concat([op.opId]).slice(-10); }
     if(d.type === 'liste' && cible.id === undefined && op.record && op.record.id !== undefined) cible.id = op.record.id;
     carte[rid] = cible;
     return r;
+  }
+  // ---------------------------------------------------------------- v.61 REGLES AUTOMATIQUES
+  // Tirees de l'analyse des 435 conflits (sept.-dec. 2026) : la plupart etaient la meme action
+  // faite deux fois, des dates techniques, ou des ajouts compatibles. Un vrai desaccord (lignes
+  // de chiffrage, montants, dates de depot differentes...) reste soumis a la Direction.
+  var DATES_TECHNIQUES = {stepStart: 1, archiveDate: 1, debutDiag: 1, finDiag: 1, debutTravaux: 1, finTravaux: 1, dispoTravaux: 1, valideDirLe: 1, livreLe: 1};
+  var LISTES_FUSIONNABLES = {commentaires: 1, interventions: 1};
+  function rangEtape(st){ try{ return ALL_STATUSES_ORDERED.indexOf(st); }catch(e){ return -1; } }
+  function contexteRegles(d, s, patch){
+    var ctx = {statut: null};
+    if(!s || d.cle !== 'vehicles') return ctx;
+    var e = (patch || []).filter(function(x){ return x.p.length === 1 && x.p[0] === 'status'; })[0];
+    if(!e) return ctx;
+    var sv = s.status;
+    if(egal(sv, e.a) || egal(sv, e.n)) return ctx;   // pas de desaccord sur l'etape
+    var iS = rangEtape(sv), iN = rangEtape(e.n);
+    if(iS < 0 || iN < 0) return ctx;                  // etape hors circuit (differe, prospect...) : decision humaine
+    ctx.statut = iS >= iN ? 'serveur' : 'poste';      // jamais de retour en arriere ; avancer reste permis
+    return ctx;
+  }
+  function memeJour(a, b){ var x = new Date(a), y = new Date(b); return !isNaN(x) && !isNaN(y) && x.toDateString() === y.toDateString(); }
+  function vide(v){ return v === undefined || v === null || v === ''; }
+  function fusionnerListe(sv, n, a){
+    var dejaServeur = {}, avant = {};
+    (sv || []).forEach(function(x){ dejaServeur[canon(x)] = 1; });
+    (a || []).forEach(function(x){ avant[canon(x)] = 1; });
+    var ajouts = (n || []).filter(function(x){ var k = canon(x); return !dejaServeur[k] && !avant[k]; });   // ajouts du poste seulement
+    return (sv || []).concat(clone(ajouts));
+  }
+  function regleAutoConflit(d, e, sv, ctx){
+    var cle = e.p[e.p.length - 1];
+    // 1. etape du dossier : jamais en arriere
+    if(d.cle === 'vehicles' && e.p.length === 1 && cle === 'status'){
+      if(ctx.statut === 'serveur') return {action: 'serveur', regle: 'etape_deja_atteinte'};
+      if(ctx.statut === 'poste') return {action: 'poste', regle: 'etape_plus_avancee'};
+      return null;
+    }
+    // 2. dates techniques : suivent la decision sur l'etape, sinon la valeur deja enregistree
+    if(DATES_TECHNIQUES[cle] || (cle === 'le' && e.p[0] === 'clotureAutoPaiement')){
+      if(ctx.statut === 'poste') return {action: 'poste', regle: 'date_technique'};
+      if(!vide(sv)) return {action: 'serveur', regle: 'date_technique'};
+      return {action: 'poste', regle: 'date_technique'};
+    }
+    // 3. date de depot de facture
+    if(cle === 'factureDeposeeLe'){
+      if(vide(e.n)) return {action: 'serveur', regle: 'date_depot_deja_renseignee'};
+      if(vide(sv)) return {action: 'poste', regle: 'date_depot_vide_sur_serveur'};
+      if(memeJour(sv, e.n)) return {action: 'serveur', regle: 'date_depot_meme_jour'};
+      return null;   // deux dates differentes : decision humaine
+    }
+    // 4. ajouts compatibles : listes fusionnees, cases cochees gardees
+    if(LISTES_FUSIONNABLES[cle] && Array.isArray(sv) && Array.isArray(e.n)) return {action: 'valeur', valeur: fusionnerListe(sv, e.n, e.a), regle: 'listes_fusionnees'};
+    if(e.p[0] === 'livraisonFlags'){
+      if(typeof sv === 'boolean' || typeof e.n === 'boolean') return {action: 'valeur', valeur: !!(sv || e.n), regle: 'cases_fusionnees'};
+      if(estObjet(sv) && estObjet(e.n)){
+        var o = clone(sv); Object.keys(e.n).forEach(function(k){ if(typeof e.n[k] === 'boolean') o[k] = !!(o[k] || e.n[k]); else if(vide(o[k])) o[k] = clone(e.n[k]); });
+        return {action: 'valeur', valeur: o, regle: 'cases_fusionnees'};
+      }
+    }
+    return null;
+  }
+  var LIB_REGLES = {etape_deja_atteinte: 'etape deja atteinte (meme action faite deux fois)', etape_plus_avancee: 'etape plus avancee sur le poste (avance appliquee)',
+    date_technique: 'date technique (suit l\'etape)', date_depot_deja_renseignee: 'date de depot deja renseignee', date_depot_vide_sur_serveur: 'date de depot absente sur le serveur',
+    date_depot_meme_jour: 'meme date de depot (meme jour)', listes_fusionnees: 'ajouts des deux postes fusionnes', cases_fusionnees: 'cases cochees fusionnees',
+    saisie_non_arrivee: 'saisie non arrivee, information inchangee depuis : appliquee'};
+  function enregistrerAutoResolu(cle, op, a){
+    if(!db) return;
+    var d = COLL[cle];
+    var rec = (serveur[cle] && enCarte(d, serveur[cle])[op.recordId]) || op.record || op.baseComplete || op.base || {};
+    try{
+      db.ref('gos_conflits').push().set({
+        collection: cle, recordId: op.recordId, type: 'modification_concurrente', chemin: a.chemin.join('.'), cheminListe: a.chemin,
+        base: nettoyerValeur(a.base), local: nettoyerValeur(a.local), serveur: nettoyerValeur(a.serveur),
+        libelle: d.libelle ? d.libelle(rec) : String(op.recordId), opId: op.opId, deviceId: op.deviceId, auteur: op.auteur, operationCreeeLe: op.createdAt,
+        versionPoste: op.version || null, detecteLe: firebase.database.ServerValue.TIMESTAMP,
+        statut: 'resolu_auto', regle: a.regle, resultat: a.action === 'poste' ? 'valeur du poste' : a.action === 'serveur' ? 'valeur enregistree gardee' : 'valeurs fusionnees',
+        resoluPar: 'automatique (' + (LIB_REGLES[a.regle] || a.regle) + ')', resoluLe: firebase.database.ServerValue.TIMESTAMP
+      }).catch(function(){});
+    }catch(e){}
+    trace({e: 'conflit_regle_auto', c: cle, id: op.recordId, regle: a.regle});
   }
   function sansTechnique(rec){
     if(!estObjet(rec)) return rec;
@@ -40293,7 +40383,7 @@ var GOS_SYNC = (function(){
       });
       if(!ops.length){ transmissionEnCours = false; majIndicateur(); return; }
       var envois = ops.map(function(op){
-        var patchJson = op.type === 'update' ? JSON.stringify((op.patch || []).map(function(e){ return {p: e.p, n: e.n === undefined ? null : e.n}; })) : null;
+        var patchJson = op.type === 'update' ? JSON.stringify((op.patch || []).map(function(e){ return {p: e.p, a: e.a === undefined ? null : e.a, n: e.n === undefined ? null : e.n}; })) : null;   // v.61 : + valeur d'avant
         if(patchJson && patchJson.length > 150000) patchJson = null;   // trop volumineux : decision manuelle
         var entree = {
           collection: op.collection, recordId: String(op.recordId), type: 'operation_non_appliquee',
@@ -40809,6 +40899,7 @@ var GOS_SYNC = (function(){
       return;
     }
     r.conflits.forEach(function(c){ enregistrerConflit(cle, op, c); });
+    (r.autoResolus || []).forEach(function(a){ enregistrerAutoResolu(cle, op, a); });   // v.61
     if(r.conflits.length) avisConflitAuteur(cle, op, r.conflits);   // SYNC CONCURRENCE
   }
   function nettoyerValeur(v){
@@ -41152,7 +41243,7 @@ var GOS_SYNC = (function(){
   // quelle version / quelle cause, et qui les a traites. Export CSV pour analyse.
   var conflitsTous = {}, histConflitsFiltre = {statut: '', auteur: '', q: ''};
   var LIB_STATUT_CONFLIT = {ouvert: 'A traiter', resolu_valeur_poste: 'Demande appliquee', resolu_valeur_enregistree: 'Ecarte (valeur enregistree gardee)',
-    resolu_sans_objet: 'Sans objet (deja enregistre)'};
+    resolu_sans_objet: 'Sans objet (deja enregistre)', resolu_auto: 'Regle automatique'};
   function lignesHistConflits(){
     return Object.keys(conflitsTous || {}).map(function(k){
       var c = conflitsTous[k] || {};
@@ -41219,6 +41310,13 @@ var GOS_SYNC = (function(){
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'}));
     a.download = 'conflits_GarageOS_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove();
   }
+  function resoudreGroupe(liste, action){
+    String(liste || '').split(',').forEach(function(k){
+      var c = conflitsOuverts[k]; if(!c) return;
+      var possible = c.type === 'modification_concurrente' || c.type === 'operation_non_appliquee';
+      resoudreConflit(k, action === 'appliquer' && possible ? 'appliquer' : 'garder');
+    });
+  }
   function ouvrirConflits(){
     var ex = document.getElementById('gosModaleConflits'); if(ex) ex.remove();
     var ids = Object.keys(conflitsOuverts);
@@ -41227,9 +41325,19 @@ var GOS_SYNC = (function(){
       + '<button class="btn btn-sm" onclick="document.getElementById(\'gosModaleConflits\').remove()">X</button></div></div><div class="mbody" style="padding:14px">';
     h += '<p class="xs muted" style="margin-bottom:10px;line-height:1.5">Deux postes ont modifie la meme information differemment. <strong>Rien n\'a ete ecrase</strong> : la valeur enregistree est celle qui s\'applique aujourd\'hui, celle du poste est conservee ici en attendant votre decision. Chaque bouton indique exactement la valeur qu\'il mettra en place.</p>';
     if(!ids.length) h += '<div class="xs muted">Aucun conflit ouvert.</div>';
-    ids.forEach(function(k){
-      var c = conflitsOuverts[k];
-      h += carteConflit(k, c);
+    // v.61 : une carte par dossier (plusieurs informations du meme dossier regroupees)
+    var groupes = {}, ordreG = [];
+    ids.forEach(function(k){ var c = conflitsOuverts[k], g = c.collection + '|' + c.recordId; if(!groupes[g]){ groupes[g] = []; ordreG.push(g); } groupes[g].push(k); });
+    ordreG.forEach(function(g){
+      var ks = groupes[g];
+      if(ks.length === 1){ h += carteConflit(ks[0], conflitsOuverts[ks[0]]); return; }
+      var c0 = conflitsOuverts[ks[0]];
+      h += '<div data-groupe="' + echapper(g) + '" style="border:2px solid #B5D4F4;border-radius:8px;padding:8px 10px;margin-bottom:12px">'
+        + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px"><strong>' + echapper(dossierConcerneSync(c0)) + ' — ' + ks.length + ' informations</strong>'
+        + '<span class="flex gap6"><button class="btn btn-sm" onclick="GOS_SYNC.resoudreGroupe(\'' + ks.join(',') + '\',\'garder\')">Tout garder (valeurs enregistrees)</button>'
+        + '<button class="btn btn-sm btn-primary" onclick="GOS_SYNC.resoudreGroupe(\'' + ks.join(',') + '\',\'appliquer\')">Tout appliquer (demandes du poste)</button></span></div>';
+      ks.forEach(function(k){ h += carteConflit(k, conflitsOuverts[k]); });
+      h += '</div>';
     });
     h += '</div></div>';
     var o = document.createElement('div'); o.className = 'overlay'; o.id = 'gosModaleConflits'; o.style.zIndex = '99995'; o.style.display = 'flex';
@@ -41271,7 +41379,17 @@ var GOS_SYNC = (function(){
           if(!pj || !pj.length) return;
           var rec = enCarte(COLL[c.collection], frais[c.collection])[c.recordId];
           if(!rec) return;
-          if(!pj.every(function(e){ return egal(lire(rec, e.p), e.n); })) return;
+          if(!pj.every(function(e){ return egal(lire(rec, e.p), e.n); })){
+            // v.61 REGLE 5 : saisie non arrivee (rechargement, lecture refusee un instant) dont
+            // l'information n'a pas change sur le serveur depuis -> appliquee. Jamais pour un refus
+            // d'ecriture par les regles, ni pour un compte inactif ou absent du personnel.
+            var nul = function(x){ return x === undefined ? null : x; };
+            var applicable = ['lecture_refusee', 'non_confirmee_avant_rechargement'].indexOf(c.raison) >= 0
+              && pj.every(function(e){ return Object.prototype.hasOwnProperty.call(e, 'a') && egal(nul(lire(rec, e.p)), nul(e.a)); })
+              && typeof GOS_PERSONNEL !== 'undefined' && GOS_PERSONNEL.estActif && GOS_PERSONNEL.estActif(c.auteur);
+            if(applicable){ trace({e: 'conflit_regle_auto', k: k, regle: 'saisie_non_arrivee'}); resoudreConflit(k, 'appliquer', 'saisie_non_arrivee'); }
+            return;
+          }
           delete conflitsOuverts[k];
           db.ref('gos_conflits/' + k).update({statut: 'resolu_sans_objet', resoluPar: 'automatique (valeur deja enregistree)',
             resoluLe: firebase.database.ServerValue.TIMESTAMP}).catch(function(){});
@@ -41281,7 +41399,7 @@ var GOS_SYNC = (function(){
       });
     }catch(e){ closEnCours = false; console.error('closConflitsSansObjet', e); }
   }
-  function resoudreConflit(k, action){
+  function resoudreConflit(k, action, regle){
     var c = conflitsOuverts[k]; if(!c || !db) return;
     // SYNC ARBITRAGE : une decision est une ecriture -> serveur joignable obligatoire
     if(!ecritureAutorisee() || majEnAttente()){ dernierRefus = Date.now(); avisRefus(); return; }
@@ -41306,8 +41424,8 @@ var GOS_SYNC = (function(){
         publierVue(c.collection, 'resolution_conflit'); demanderFlux();
       }
     }
-    db.ref('gos_conflits/' + k).update({statut: action === 'appliquer' ? 'resolu_valeur_poste' : 'resolu_valeur_enregistree',
-      resoluPar: utilisateur(), resoluLe: firebase.database.ServerValue.TIMESTAMP});
+    db.ref('gos_conflits/' + k).update(regle ? {statut: 'resolu_auto', regle: regle, resoluPar: 'automatique (' + (LIB_REGLES[regle] || regle) + ')', resoluLe: firebase.database.ServerValue.TIMESTAMP}
+      : {statut: action === 'appliquer' ? 'resolu_valeur_poste' : 'resolu_valeur_enregistree', resoluPar: utilisateur(), resoluLe: firebase.database.ServerValue.TIMESTAMP});
     // C-09 / O-05 : ne plus refermer toute la fenetre. Seule la ligne traitee
     // disparait ; le compteur d'en-tete suit ce qui reste. La fenetre ne se
     // ferme que lorsqu'il n'y a plus rien a trancher.
@@ -41332,9 +41450,12 @@ var GOS_SYNC = (function(){
     arreterEtMettreEnQuarantaine: arreterEtMettreEnQuarantaine, listeQuarantaine: listeQuarantaine,
     recomposer: recomposer, migrerM1: migrerM1, reintegrerM1: reintegrerM1, _m1: {separer: function(r){ return m1Separer(r); }, F1: M1_F1, F2: M1_F2},
     refus: function(){ return JSON.parse(JSON.stringify(refus)); }, nbQuarantaine: function(){ return nbQuarantaine; }, stockDelta: stockDelta, demarrer: demarrer, surConnexion: surConnexion,
-    ouvrirConflits: ouvrirConflits, resoudreConflit: resoudreConflit,
+    ouvrirConflits: ouvrirConflits, resoudreConflit: resoudreConflit, resoudreGroupe: resoudreGroupe,
+    // tests : fusion d'UNE operation sur une copie (rien n'est ecrit ni envoye)
+    _testFusion: function(cle, recServeur, op){ var d = COLL[cle], carte = {}; carte[op.recordId] = clone(recServeur); var r = appliquer(d, carte, op, {}, false);
+      return {statut: r.statut, conflits: r.conflits, auto: r.autoResolus || [], resultat: carte[op.recordId]}; },
     ouvrirHistoriqueConflits: ouvrirHistoriqueConflits, filtrerHistConflits: filtrerHistConflits, exporterHistoriqueConflits: exporterHistoriqueConflits,
-    _apercuConflits: function(v){ conflitsTous = v || {}; },   // tests de l'ecran historique (affichage seulement, rien n'est ecrit)
+    _apercuConflits: function(v){ conflitsTous = v || {}; conflitsOuverts = {}; Object.keys(conflitsTous).forEach(function(k){ if(conflitsTous[k].statut === 'ouvert') conflitsOuverts[k] = conflitsTous[k]; }); },   // tests de l'ecran historique (affichage seulement, rien n'est ecrit)
     quandRecu: function(cle, cb){ (function att(){ if(recu[cle] !== undefined && recu[cle] > 0) cb(); else setTimeout(att, 150); })(); },
     estRecu: function(cle){ return recu[cle] !== undefined && recu[cle] > 0; },   // C-09 : etat de reception, en lecture directe
     attendReception: attendReception,   // C-09 v4 : le serveur n'a pas encore tout envoye
@@ -42464,7 +42585,14 @@ var GOS_PERSONNEL = (function(){
     if(!actif){ maj.desactiveLe = firebase.database.ServerValue.TIMESTAMP; maj.desactivePar = GOS_AUTH.uid; }
     fbDb.ref('gos_staff/' + uid).update(maj).catch(function(e){ alert('Echec : ' + (e && e.code ? e.code : e)); });
   }
-  return {html: html, creer: creer, changerEtat: changerEtat, changerEquipe: changerEquipe,
+  // v.61 : compte du personnel ACTIF (regle 5 des conflits) — inconnu ou desactive = non
+  function estActif(auteur){
+    demarrerEcoute();
+    var a = String(auteur || '').toLowerCase(); if(!a) return false;
+    return Object.keys(liste).some(function(uid){ var p = liste[uid] || {};
+      return p.actif === true && [p.login, p.email, p.nom].some(function(x){ return x && String(x).toLowerCase() === a; }); });
+  }
+  return {estActif: estActif, html: html, creer: creer, changerEtat: changerEtat, changerEquipe: changerEquipe,
           liste: function(){ return liste; }, demarrerEcoute: demarrerEcoute};  // PRESENCES PERIMETRE : lecture seule
 })();
 var GOS_M1_OUTIL = {
