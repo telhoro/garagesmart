@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-21.58';
+var GOS_VERSION = '2026-12-21.59';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -161,6 +161,25 @@ var GOS_VERSION = '2026-12-21.58';
       return r.headers.get('etag') || r.headers.get('last-modified') || null;
     }).catch(function(){ return null; });
   }
+  // v.59 (21/12/2026) : lit le NUMERO DE VERSION publie sur le serveur (les premiers Ko de la page
+  // seulement) et le compare a celui qui tourne ici. Avant, la reference etait l'empreinte lue
+  // 5 s apres l'ouverture : un telephone qui avait ouvert une page gardee en cache prenait la
+  // NOUVELLE empreinte pour reference et ne voyait jamais le bandeau.
+  function lireVersionServeur(){
+    return fetch(location.pathname + '?v=' + Date.now(), {cache: 'no-store', headers: {'Range': 'bytes=0-32767'}}).then(function(r){
+      if(!(r.ok || r.status === 206) || !r.body || !r.body.getReader) return r.text ? r.text().then(extraireVersion) : null;
+      var lecteur = r.body.getReader(), dec = new TextDecoder(), txt = '';
+      return (function lire(){
+        return lecteur.read().then(function(x){
+          if(x.value) txt += dec.decode(x.value, {stream: true});
+          var v = extraireVersion(txt);
+          if(v || x.done || txt.length > 65536){ try{ lecteur.cancel(); }catch(e){} return v; }   // jamais toute la page (2,6 Mo) si le serveur ignore Range
+          return lire();
+        });
+      })();
+    }).catch(function(){ return null; });
+  }
+  function extraireVersion(t){ var m = /var GOS_VERSION = '([^']+)'/.exec(t || ''); return m ? m[1] : null; }
   function afficherBandeau(){
     if(bandeauAffiche) return; bandeauAffiche = true;
     // v.38 (03/12/2026) : tant que la nouvelle version n'est pas chargee, l'application passe en
@@ -171,7 +190,7 @@ var GOS_VERSION = '2026-12-21.58';
     var b = document.createElement('div');
     b.id = 'gosBandeauNouvelleVersion';
     b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:100000;background:#185FA5;color:#fff;font:600 13px sans-serif;padding:9px 14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;box-shadow:0 2px 6px rgba(0,0,0,.2)';
-    b.innerHTML = '<span>&#x1F504; Une nouvelle version de GarageOS a ete publiee. <u>Consultation uniquement</u> jusqu\'au rechargement, pour eviter les conflits : rechargez pour continuer a saisir.</span>'
+    b.innerHTML = '<span>&#x1F504; Une nouvelle version de GarageOS a ete publiee' + (window.GOS_VERSION_SERVEUR ? ' (' + window.GOS_VERSION_SERVEUR + ', cet appareil : ' + GOS_VERSION + ')' : '') + '. <u>Consultation uniquement</u> jusqu\'au rechargement, pour eviter les conflits : rechargez pour continuer a saisir.</span>'
       + '<button id="gosBtnRecharger" style="background:#fff;color:#185FA5;border:0;border-radius:6px;padding:5px 14px;font-weight:700;cursor:pointer" onclick="gosRechargerNouvelleVersion()">Recharger maintenant</button>'
       + '<button style="background:transparent;color:#fff;border:1px solid rgba(255,255,255,.6);border-radius:6px;padding:4px 10px;cursor:pointer" onclick="this.parentNode.style.display=\'none\'">Masquer (reste en consultation)</button>';
     document.body.appendChild(b);
@@ -185,16 +204,29 @@ var GOS_VERSION = '2026-12-21.58';
       location.reload();
     })();
   };
+  var dernierControle = 0;
   function verifier(){
-    lireEmpreinte().then(function(e){
-      if(!e) return;
-      if(empreinteInitiale === null){ empreinteInitiale = e; return; }
-      if(e !== empreinteInitiale) afficherBandeau();
+    if(bandeauAffiche) return;
+    if(Date.now() - dernierControle < 20000) return;   // pas plus d'un controle toutes les 20 s
+    dernierControle = Date.now();
+    lireVersionServeur().then(function(vs){
+      if(vs){ if(vs !== GOS_VERSION){ window.GOS_VERSION_SERVEUR = vs; afficherBandeau(); } return; }
+      // repli (version illisible) : ancienne comparaison d'empreinte
+      return lireEmpreinte().then(function(e){
+        if(!e) return;
+        if(empreinteInitiale === null){ empreinteInitiale = e; return; }
+        if(e !== empreinteInitiale) afficherBandeau();
+      });
     });
   }
+  window.gosVerifierVersion = function(){ dernierControle = 0; verifier(); };
   window.addEventListener('load', function(){ setTimeout(verifier, 5000); });
-  setInterval(verifier, 10 * 60 * 1000);
+  setInterval(verifier, 5 * 60 * 1000);
+  // telephones : retour sur l'appli, page restauree depuis le cache, reseau retrouve
   document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible') verifier(); });
+  window.addEventListener('pageshow', function(ev){ if(ev.persisted){ dernierControle = 0; verifier(); } });
+  window.addEventListener('online', function(){ setTimeout(verifier, 3000); });
+  window.addEventListener('focus', verifier);
 })();
 // DIAG DEMARRAGE : etapes de l'ouverture, affichees si elle reste bloquee
 (function(){
