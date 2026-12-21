@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-21.59';
+var GOS_VERSION = '2026-12-21.60';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -40301,6 +40301,7 @@ var GOS_SYNC = (function(){
           patchOpJson: patchJson, description: descriptionOp(op).slice(0, 2000),
           libelle: COLL[op.collection] && COLL[op.collection].libelle ? String(COLL[op.collection].libelle(op.record || op.baseComplete || op.base || {})) : String(op.recordId),
           opId: op.opId, deviceId: String(op.deviceId || '?'), auteur: String(op.auteur || '?'), operationCreeeLe: op.createdAt || null,
+          versionPoste: op.version || GOS_VERSION,   // v.60 : la version etait absente -> « anterieure au 04/11/2026 » affiche a tort
           detecteLe: firebase.database.ServerValue.TIMESTAMP, statut: 'ouvert'
         };
         return db.ref('gos_conflits/q_' + cleFirebase(op.opId)).set(entree).then(function(){ return op.opId; }, function(e){
@@ -40351,7 +40352,7 @@ var GOS_SYNC = (function(){
       h += '<div style="background:#F7F9FB;border-radius:4px;padding:8px;margin-bottom:8px">' + echapper(c.description || '') + '<br><span class="xs muted">Cette operation ne peut pas etre appliquee automatiquement : refaites-la si necessaire, puis ecartez-la.</span></div>';
     }
     h += '<div class="xs muted" style="margin-bottom:8px">Saisie le ' + (c.operationCreeeLe ? new Date(c.operationCreeeLe).toLocaleString('fr-FR') : '?')
-       + ' par ' + echapper(c.auteur || '?') + ' · poste ' + echapper(c.deviceId || '?') + ' · version ' + echapper(c.versionPoste || 'anterieure au 04/11/2026') + '</div>';
+       + ' par ' + echapper(c.auteur || '?') + ' · poste ' + echapper(c.deviceId || '?') + ' · version ' + echapper(c.versionPoste || 'non transmise') + '</div>';
     h += '<div style="display:flex;gap:6px;flex-wrap:wrap">';
     h += '<button class="btn btn-sm" onclick="GOS_SYNC.resoudreConflit(\'' + k + '\',\'garder\')">Ecarter (garder la valeur enregistree)</button>';
     if(patchOp && patchOp.length) h += '<button class="btn btn-sm btn-primary" onclick="GOS_SYNC.resoudreConflit(\'' + k + '\',\'appliquer\')">Appliquer la demande</button>';
@@ -40937,7 +40938,7 @@ var GOS_SYNC = (function(){
       ecouter(d.chemin, function(s){ surValeurServeur(cle, s.val()); }, cle);
     });
     if(!autorisees || estDirectionAuth) ecouter('gos_conflits', function(s){
-      var v = s.val() || {}; conflitsOuverts = {};
+      var v = s.val() || {}; conflitsOuverts = {}; conflitsTous = v;   // v.60 : historique complet
       Object.keys(v).forEach(function(k){ if(v[k] && v[k].statut === 'ouvert') conflitsOuverts[k] = v[k]; });
       closConflitsSansObjet();   // CONFLITS SANS OBJET
       majIndicateur();
@@ -41146,11 +41147,84 @@ var GOS_SYNC = (function(){
     return h + '</div></div>';
   }
 
+  // v.60 HISTORIQUE DES CONFLITS (Direction) : tous les conflits depuis la mise en place du
+  // dialogue, ouverts ET traites (gos_conflits n'en supprime aucun), avec qui / quel poste /
+  // quelle version / quelle cause, et qui les a traites. Export CSV pour analyse.
+  var conflitsTous = {}, histConflitsFiltre = {statut: '', auteur: '', q: ''};
+  var LIB_STATUT_CONFLIT = {ouvert: 'A traiter', resolu_valeur_poste: 'Demande appliquee', resolu_valeur_enregistree: 'Ecarte (valeur enregistree gardee)',
+    resolu_sans_objet: 'Sans objet (deja enregistre)'};
+  function lignesHistConflits(){
+    return Object.keys(conflitsTous || {}).map(function(k){
+      var c = conflitsTous[k] || {};
+      var cause = c.type === 'operation_non_appliquee' ? ((RAISONS_QUARANTAINE[c.raison] || c.raison || 'operation non appliquee'))
+        : c.type === 'element_supprime_ailleurs' ? 'element supprime sur un autre poste' : 'modifie en meme temps sur deux postes';
+      var champs = c.type === 'operation_non_appliquee' ? (c.chemin || '').split(', ').filter(Boolean).map(function(x){ return nomChampSync(x); }).filter(function(x, i, t){ return t.indexOf(x) === i; }).join(', ')
+        : nomChampSync(c.chemin || '');
+      return {k: k, date: c.detecteLe || c.operationCreeeLe || 0, saisi: c.operationCreeeLe || null, dossier: dossierConcerneSync(c), collection: nomCollectionSync(c.collection),
+        champs: champs, auteur: c.auteur || '?', poste: c.deviceId || '?', version: c.versionPoste || (c.type === 'operation_non_appliquee' ? 'non transmise' : 'anterieure au 04/11/2026'),
+        cause: cause, statut: c.statut || 'ouvert', resoluPar: c.resoluPar || '', resoluLe: c.resoluLe || null};
+    }).sort(function(a, b){ return b.date - a.date; });
+  }
+  function ouvrirHistoriqueConflits(){
+    var ex = document.getElementById('gosModaleHistConflits'); if(ex) ex.remove();
+    var o = document.createElement('div'); o.className = 'overlay'; o.id = 'gosModaleHistConflits'; o.style.zIndex = '99996'; o.style.display = 'flex';
+    document.body.appendChild(o); renderHistoriqueConflits();
+  }
+  function renderHistoriqueConflits(){
+    var o = document.getElementById('gosModaleHistConflits'); if(!o) return;
+    var toutes = lignesHistConflits(), f = histConflitsFiltre;
+    var auteurs = {}; toutes.forEach(function(l){ auteurs[l.auteur] = (auteurs[l.auteur] || 0) + 1; });
+    var lignes = toutes.filter(function(l){
+      if(f.statut === 'ouvert' && l.statut !== 'ouvert') return false;
+      if(f.statut === 'traite' && l.statut === 'ouvert') return false;
+      if(f.auteur && l.auteur !== f.auteur) return false;
+      if(f.q){ var t = (l.dossier + ' ' + l.champs + ' ' + l.cause + ' ' + l.poste + ' ' + l.version).toLowerCase(); if(t.indexOf(f.q.toLowerCase()) < 0) return false; }
+      return true;
+    });
+    var compte = function(cle){ var m = {}; toutes.forEach(function(l){ m[l[cle]] = (m[l[cle]] || 0) + 1; }); return Object.keys(m).sort(function(a, b){ return m[b] - m[a]; }).slice(0, 6).map(function(x){ return echapper(x) + ' <strong>' + m[x] + '</strong>'; }).join(' &middot; '); };
+    var nOuv = toutes.filter(function(l){ return l.statut === 'ouvert'; }).length;
+    var premier = toutes.length ? toutes[toutes.length - 1].date : null;
+    var h = '<div class="modal" style="width:1100px;max-width:96vw;max-height:88vh;overflow-y:auto"><div class="mhead"><h2>Historique des conflits <span class="xs muted">(' + toutes.length + ' depuis le ' + (premier ? new Date(premier).toLocaleDateString('fr-FR') : '—') + ')</span></h2>'
+      + '<div class="flex gap6"><button class="btn btn-sm" onclick="GOS_SYNC.exporterHistoriqueConflits()">&#x2B07; Exporter (CSV)</button><button class="btn btn-sm" onclick="document.getElementById(\'gosModaleHistConflits\').remove()">X</button></div></div><div class="mbody" style="padding:14px">';
+    h += '<div class="xs" style="line-height:1.8;margin-bottom:10px;background:#faf9f7;border-radius:6px;padding:8px 10px">'
+      + '<div><strong>' + toutes.length + '</strong> conflit(s) : <strong style="color:#A32D2D">' + nOuv + '</strong> a traiter, <strong style="color:#3B6D11">' + (toutes.length - nOuv) + '</strong> traite(s)</div>'
+      + '<div><span class="muted">Par cause :</span> ' + compte('cause') + '</div>'
+      + '<div><span class="muted">Par utilisateur :</span> ' + compte('auteur') + '</div>'
+      + '<div><span class="muted">Par version :</span> ' + compte('version') + '</div></div>';
+    h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'
+      + '<select class="inp" style="width:auto" onchange="GOS_SYNC.filtrerHistConflits(\'statut\',this.value)"><option value="">Tous les statuts</option><option value="ouvert"' + (f.statut === 'ouvert' ? ' selected' : '') + '>A traiter</option><option value="traite"' + (f.statut === 'traite' ? ' selected' : '') + '>Traites</option></select>'
+      + '<select class="inp" style="width:auto" onchange="GOS_SYNC.filtrerHistConflits(\'auteur\',this.value)"><option value="">Tous les utilisateurs</option>'
+      + Object.keys(auteurs).sort().map(function(a){ return '<option value="' + echapper(a) + '"' + (f.auteur === a ? ' selected' : '') + '>' + echapper(a) + ' (' + auteurs[a] + ')</option>'; }).join('') + '</select>'
+      + '<input class="inp" style="flex:1;min-width:180px" placeholder="Rechercher : immatriculation, client, information, poste..." value="' + echapper(f.q) + '" onchange="GOS_SYNC.filtrerHistConflits(\'q\',this.value)"></div>';
+    h += '<div class="tw"><table style="font-size:12px"><thead><tr><th>Detecte le</th><th>Dossier</th><th>Information</th><th>Cause</th><th>Utilisateur / poste</th><th>Version</th><th>Statut</th></tr></thead><tbody>';
+    if(!lignes.length) h += '<tr><td colspan="7" class="empty">Aucun conflit pour ces filtres.</td></tr>';
+    lignes.slice(0, 500).forEach(function(l){
+      var st = LIB_STATUT_CONFLIT[l.statut] || l.statut;
+      h += '<tr><td style="white-space:nowrap">' + (l.date ? new Date(l.date).toLocaleString('fr-FR', {day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit'}) : '?') + '</td>'
+        + '<td><strong>' + echapper(l.dossier) + '</strong><div class="xs muted">' + echapper(l.collection) + '</div></td>'
+        + '<td style="max-width:200px">' + echapper(l.champs || '—') + '</td><td style="max-width:200px">' + echapper(l.cause) + '</td>'
+        + '<td>' + echapper(l.auteur) + '<div class="xs muted">' + echapper(l.poste) + '</div></td><td class="xs">' + echapper(l.version) + '</td>'
+        + '<td><span class="badge ' + (l.statut === 'ouvert' ? 'b-red' : 'b-green') + '" style="font-size:10px">' + echapper(st) + '</span>'
+        + (l.resoluPar ? '<div class="xs muted">' + echapper(l.resoluPar) + (l.resoluLe ? ', ' + new Date(l.resoluLe).toLocaleDateString('fr-FR') : '') + '</div>' : '') + '</td></tr>';
+    });
+    h += '</tbody></table></div>' + (lignes.length > 500 ? '<div class="xs muted" style="margin-top:6px">500 premiers affiches sur ' + lignes.length + ' — l\'export CSV contient tout.</div>' : '') + '</div></div>';
+    o.innerHTML = h;
+  }
+  function filtrerHistConflits(champ, val){ histConflitsFiltre[champ] = val; renderHistoriqueConflits(); }
+  function exporterHistoriqueConflits(){
+    var q = function(x){ return '"' + String(x == null ? '' : x).replace(/"/g, '""') + '"'; };
+    var d = function(t){ return t ? new Date(t).toLocaleString('fr-FR') : ''; };
+    var csv = ['Detecte le;Saisi le;Dossier;Donnees;Information;Cause;Utilisateur;Poste;Version;Statut;Traite par;Traite le'].concat(lignesHistConflits().map(function(l){
+      return [d(l.date), d(l.saisi), l.dossier, l.collection, l.champs, l.cause, l.auteur, l.poste, l.version, LIB_STATUT_CONFLIT[l.statut] || l.statut, l.resoluPar, d(l.resoluLe)].map(q).join(';'); })).join('\r\n');
+    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'}));
+    a.download = 'conflits_GarageOS_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+  }
   function ouvrirConflits(){
     var ex = document.getElementById('gosModaleConflits'); if(ex) ex.remove();
     var ids = Object.keys(conflitsOuverts);
     var h = '<div class="modal" style="width:680px;max-height:82vh;overflow-y:auto"><div class="mhead"><h2>Conflits de synchronisation <span id="gosConflitsRestants" class="xs muted">(' + ids.length + ' a traiter)</span></h2>'
-      + '<button class="btn btn-sm" onclick="document.getElementById(\'gosModaleConflits\').remove()">X</button></div><div class="mbody" style="padding:14px">';
+      + '<div class="flex gap6"><button class="btn btn-sm" onclick="GOS_SYNC.ouvrirHistoriqueConflits()" title="Tous les conflits depuis la mise en place, ouverts et traites">&#x1F4DC; Historique</button>'
+      + '<button class="btn btn-sm" onclick="document.getElementById(\'gosModaleConflits\').remove()">X</button></div></div><div class="mbody" style="padding:14px">';
     h += '<p class="xs muted" style="margin-bottom:10px;line-height:1.5">Deux postes ont modifie la meme information differemment. <strong>Rien n\'a ete ecrase</strong> : la valeur enregistree est celle qui s\'applique aujourd\'hui, celle du poste est conservee ici en attendant votre decision. Chaque bouton indique exactement la valeur qu\'il mettra en place.</p>';
     if(!ids.length) h += '<div class="xs muted">Aucun conflit ouvert.</div>';
     ids.forEach(function(k){
@@ -41259,6 +41333,8 @@ var GOS_SYNC = (function(){
     recomposer: recomposer, migrerM1: migrerM1, reintegrerM1: reintegrerM1, _m1: {separer: function(r){ return m1Separer(r); }, F1: M1_F1, F2: M1_F2},
     refus: function(){ return JSON.parse(JSON.stringify(refus)); }, nbQuarantaine: function(){ return nbQuarantaine; }, stockDelta: stockDelta, demarrer: demarrer, surConnexion: surConnexion,
     ouvrirConflits: ouvrirConflits, resoudreConflit: resoudreConflit,
+    ouvrirHistoriqueConflits: ouvrirHistoriqueConflits, filtrerHistConflits: filtrerHistConflits, exporterHistoriqueConflits: exporterHistoriqueConflits,
+    _apercuConflits: function(v){ conflitsTous = v || {}; },   // tests de l'ecran historique (affichage seulement, rien n'est ecrit)
     quandRecu: function(cle, cb){ (function att(){ if(recu[cle] !== undefined && recu[cle] > 0) cb(); else setTimeout(att, 150); })(); },
     estRecu: function(cle){ return recu[cle] !== undefined && recu[cle] > 0; },   // C-09 : etat de reception, en lecture directe
     attendReception: attendReception,   // C-09 v4 : le serveur n'a pas encore tout envoye
