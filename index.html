@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-21.63';
+var GOS_VERSION = '2026-12-24.64';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -17515,17 +17515,55 @@ function tresoSoldeTotal(jusquA, filtreType){
     return c.actif !== false && (!filtreType || c.type === filtreType);
   }).reduce(function(s, c){ return s + tresoSolde(c.id, jusquA); }, 0);
 }
+// v.64 : plusieurs operations et plusieurs releves LE MEME JOUR.
+// Une date saisie ne porte que le jour (midi) : deux releves du meme jour avaient la
+// meme date -> le PREMIER restait « le dernier », et l'ecart d'un releve comptait les
+// operations saisies APRES lui dans la journee (Aligner les annulait).
+// L'ordre dans la journee est donc celui de la SAISIE (saisiLe, ou l'horodatage de l'id
+// pour les anciennes saisies).
+function tresoSaisieLe(x){
+  if(x && x.saisiLe) return x.saisiLe;
+  var m = /^t[mr]_(\d{10,})/.exec(x && x.id || ''); return m ? parseInt(m[1], 10) : (x && x.date) || 0;
+}
+function tresoComparerReleves(a, b){   // plus recent d'abord : jour, puis ordre de saisie
+  var ja = tresoJour(a.date), jb = tresoJour(b.date);
+  if(ja !== jb) return ja < jb ? 1 : -1;
+  return tresoSaisieLe(b) - tresoSaisieLe(a);
+}
 function tresoDernierReleve(compteId){
-  var liste = TRESO_RELEVES.filter(function(r){ return r.compteId === compteId; })
-                           .sort(function(a,b){ return b.date - a.date; });
+  var liste = TRESO_RELEVES.filter(function(r){ return r.compteId === compteId; }).sort(tresoComparerReleves);
   return liste.length ? liste[0] : null;
+}
+// Releve auquel appartient un ajustement : celui qu'il a aligne (releveId), sinon pour les
+// anciens, le dernier releve du meme compte et du meme jour saisi avant lui.
+function tresoReleveDeAjustement(m){
+  if(m.releveId) return TRESO_RELEVES.find(function(r){ return r.id === m.releveId; }) || null;
+  var t = tresoSaisieLe(m), j = tresoJour(m.date);
+  return TRESO_RELEVES.filter(function(r){ return r.compteId === m.compteId && tresoJour(r.date) === j && tresoSaisieLe(r) <= t; })
+    .sort(tresoComparerReleves)[0] || null;
+}
+// Solde du compte AU MOMENT du releve : jours precedents + operations du meme jour saisies
+// avant le releve (+ l'ajustement qui l'a aligne). Les operations saisies apres ne comptent pas.
+function tresoSoldeAuReleve(r){
+  var c = TRESO_COMPTES.find(function(x){ return x.id === r.compteId; }); if(!c) return 0;
+  var jr = tresoJour(r.date), tr = tresoSaisieLe(r), solde = parseFloat(c.soldeInitial) || 0;
+  TRESO_MOUVEMENTS.forEach(function(m){
+    if(m.compteId !== r.compteId) return;
+    var jm = tresoJour(m.date), compte;
+    if(jm < jr) compte = true;
+    else if(jm > jr) compte = false;
+    else if(m.ajustement){ var rr = tresoReleveDeAjustement(m); compte = rr ? (rr.id === r.id || tresoComparerReleves(rr, r) > 0) : tresoSaisieLe(m) <= tr; }
+    else compte = tresoSaisieLe(m) <= tr;
+    if(compte) solde += (m.sens === 'sortie' ? -1 : 1) * (parseFloat(m.montant) || 0);
+  });
+  return solde;
 }
 // Ecart = ce qui a ete constate moins ce que le calcul donne A LA MEME DATE.
 // Comparer un releve d'hier au solde d'aujourd'hui n'aurait aucun sens.
 function tresoEcart(compteId){
   var r = tresoDernierReleve(compteId);
   if(!r) return null;
-  return (parseFloat(r.soldeConstate) || 0) - tresoSolde(compteId, r.date);
+  return (parseFloat(r.soldeConstate) || 0) - tresoSoldeAuReleve(r);   // v.64
 }
 
 // ── Vues ─────────────────────────────────────────────────────────────────
@@ -17587,7 +17625,9 @@ function renderGestionLiquidite(){
     h += '<td><span class="badge b-blue">' + tresoLibelleType(c.type) + '</span></td>';
     h += '<td style="text-align:right;font-family:monospace;font-weight:700;color:' + (solde < 0 ? '#A32D2D' : '#185FA5') + '">' + tresoFmt(solde) + '</td>';
     h += '<td class="xs">' + (releve
-          ? tresoFmt(releve.soldeConstate) + '<div class="muted">le ' + new Date(releve.date).toLocaleDateString('fr-FR') + '</div>'
+          ? tresoFmt(releve.soldeConstate) + '<div class="muted">le ' + new Date(releve.date).toLocaleDateString('fr-FR')
+            + (TRESO_RELEVES.filter(function(r){ return r.compteId === c.id && tresoJour(r.date) === tresoJour(releve.date); }).length > 1
+               ? ' (saisi a ' + new Date(tresoSaisieLe(releve)).toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'}) + ')' : '') + '</div>'
           : '<span class="muted">aucun</span>') + '</td>';
     if(ecart === null){
       h += '<td style="text-align:right" class="xs muted">—</td>';
@@ -17739,7 +17779,7 @@ function tresoValiderMouvement(){
   }
   TRESO_MOUVEMENTS.push({
     id: 'tm_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
-    compteId: tresoMvtCompteId, date: date, sens: tresoMvtSens,
+    compteId: tresoMvtCompteId, date: date, sens: tresoMvtSens, saisiLe: Date.now(),
     montant: montant, motif: motif,
     auteur: (typeof currentUser !== 'undefined' && currentUser) ? currentUser.login : 'direction'
   });
@@ -17771,7 +17811,7 @@ function tresoValiderReleve(){
   var date = tresoDepuisChamp(document.getElementById('tresoReleveDate').value);
   TRESO_RELEVES.push({
     id: 'tr_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
-    compteId: tresoReleveCompteId, date: date, soldeConstate: solde,
+    compteId: tresoReleveCompteId, date: date, soldeConstate: solde, saisiLe: Date.now(),
     auteur: (typeof currentUser !== 'undefined' && currentUser) ? currentUser.login : 'direction'
   });
   if(tresoEnregistrer()){ tresoFermerReleve(); renderPage(); }
@@ -17788,7 +17828,7 @@ function tresoAligner(btn){
     + libelle + ' sera enregistre comme ajustement, a cette date.\nLe mouvement restera visible et pourra etre supprime.')) return;
   TRESO_MOUVEMENTS.push({
     id: 'tm_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
-    compteId: id, date: r.date, sens: sens, montant: Math.abs(ecart),
+    compteId: id, date: r.date, sens: sens, montant: Math.abs(ecart), saisiLe: Date.now(), releveId: r.id,
     motif: 'Ajustement sur releve du ' + new Date(r.date).toLocaleDateString('fr-FR'),
     ajustement: true,
     auteur: (typeof currentUser !== 'undefined' && currentUser) ? currentUser.login : 'direction'
