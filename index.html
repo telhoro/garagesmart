@@ -148,7 +148,7 @@ tr:hover td{background:#faf9f7}
 <script>
 // VERSION (04/11/2026) : affichee dans le menu et inscrite dans chaque operation / conflit,
 // pour savoir quelle version du code tourne sur chaque poste.
-var GOS_VERSION = '2026-12-24.64';
+var GOS_VERSION = '2026-12-24.65';
 // NOUVELLE VERSION (09/11/2026) : toutes les 10 min (et au retour sur l'onglet), demande au serveur
 // l'empreinte (ETag / Last-Modified) de la page, sans la telecharger (requete HEAD). Si elle change,
 // un bandeau propose de recharger. Rien ne se recharge tout seul : aucune saisie en cours n'est perdue.
@@ -17563,7 +17563,10 @@ function tresoSoldeAuReleve(r){
 function tresoEcart(compteId){
   var r = tresoDernierReleve(compteId);
   if(!r) return null;
-  return (parseFloat(r.soldeConstate) || 0) - tresoSoldeAuReleve(r);   // v.64
+  // v.65 : un releve = le solde du JOUR. Toutes les operations datees de ce jour comptent,
+  // meme saisies apres le releve (on saisit souvent le releve d'abord, les operations ensuite).
+  // Le releve retenu reste le DERNIER SAISI du jour (correction v.64).
+  return (parseFloat(r.soldeConstate) || 0) - tresoSolde(compteId, r.date);
 }
 
 // ── Vues ─────────────────────────────────────────────────────────────────
@@ -17629,13 +17632,16 @@ function renderGestionLiquidite(){
             + (TRESO_RELEVES.filter(function(r){ return r.compteId === c.id && tresoJour(r.date) === tresoJour(releve.date); }).length > 1
                ? ' (saisi a ' + new Date(tresoSaisieLe(releve)).toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'}) + ')' : '') + '</div>'
           : '<span class="muted">aucun</span>') + '</td>';
+    var ajD = tresoDernierAjustement(c.id);
+    var btnAnnulerAlign = (ajD && !inactif)
+      ? '<div style="margin-top:3px"><button class="btn btn-sm" style="font-size:10px;padding:1px 6px;color:#854F0B;border-color:#E8A44A" data-tcid="' + c.id + '" onclick="tresoAnnulerAlignement(this)" title="' + tresoEchapper((ajD.motif || 'Ajustement') + ' : ' + (ajD.sens === 'sortie' ? '-' : '+') + tresoFmt(ajD.montant)) + '">&#x21B6; Annuler l\'alignement</button></div>' : '';
     if(ecart === null){
-      h += '<td style="text-align:right" class="xs muted">—</td>';
+      h += '<td style="text-align:right" class="xs muted">—' + btnAnnulerAlign + '</td>';
     } else if(Math.round(ecart) === 0){
-      h += '<td style="text-align:right"><span class="badge b-green">&#x2714; conforme</span></td>';
+      h += '<td style="text-align:right"><span class="badge b-green">&#x2714; conforme</span>' + btnAnnulerAlign + '</td>';
     } else {
       h += '<td style="text-align:right;font-family:monospace;color:#A32D2D">' + (ecart > 0 ? '+' : '') + Math.round(ecart).toLocaleString('fr-FR', GOS_FMT0)
-         + '<div><button class="btn btn-sm" style="font-size:10px;padding:1px 6px" data-tcid="' + c.id + '" onclick="tresoAligner(this)">Aligner</button></div></td>';
+         + '<div><button class="btn btn-sm" style="font-size:10px;padding:1px 6px" data-tcid="' + c.id + '" onclick="tresoAligner(this)">Aligner</button></div>' + btnAnnulerAlign + '</td>';
     }
     h += '<td><span class="badge ' + (inactif ? 'b-gray' : 'b-green') + '">' + (inactif ? 'Inactif' : 'Actif') + '</span></td>';
     h += '<td><div class="flex gap6" style="flex-wrap:wrap">';
@@ -17815,6 +17821,21 @@ function tresoValiderReleve(){
     auteur: (typeof currentUser !== 'undefined' && currentUser) ? currentUser.login : 'direction'
   });
   if(tresoEnregistrer()){ tresoFermerReleve(); renderPage(); }
+}
+// v.65 : annuler un alignement = supprimer l'ajustement qu'il a cree (le plus recent du compte).
+function tresoDernierAjustement(compteId){
+  return TRESO_MOUVEMENTS.filter(function(m){ return m.compteId === compteId && m.ajustement; })
+    .sort(function(a, b){ return tresoSaisieLe(b) - tresoSaisieLe(a); })[0] || null;
+}
+function tresoAnnulerAlignement(btn){
+  var id = btn.getAttribute('data-tcid');
+  var m = tresoDernierAjustement(id); if(!m) return;
+  var signe = m.sens === 'sortie' ? '-' : '+';
+  if(!confirm('Annuler le dernier alignement de ce compte ?\n\n' + (m.motif || 'Ajustement') + ' : ' + signe + tresoFmt(m.montant)
+    + '\nsaisi le ' + new Date(tresoSaisieLe(m)).toLocaleString('fr-FR', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'})
+    + '\n\nLe solde sera recalcule sans cet ajustement et l\'ecart avec le releve reapparaitra.')) return;
+  TRESO_MOUVEMENTS = TRESO_MOUVEMENTS.filter(function(x){ return x.id !== m.id; });
+  if(tresoEnregistrer()) renderPage();
 }
 // Aligner = creer un mouvement d'ajustement visible, pas corriger en douce.
 function tresoAligner(btn){
